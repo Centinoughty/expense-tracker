@@ -1,25 +1,24 @@
-# Expense Tracker (Android Kotlin + Local SQLite `.db` File)
+# Expense Tracker
 
-A minimal, offline-ready Android expense tracker written in **Kotlin** with **Jetpack Compose (Material 3)** that stores all expenses, tags, income, and settings in a local **`expense_tracker.db`** file on the device — no server required.
+This is a vibe coded project — a simple Android app for tracking your daily expenses and income right on your phone.
 
-## Features
+## What it does
 
-### View 1 — Minimal Black Home Page (`#000000`)
-- Pure `#000000` black background with a top-right button to flip to the second view.
-- Borderless, centered large bold **`₹`** + **`0`** light-white placeholder amount input (typing `.` first places the cursor cleanly at `0.`).
-- Centered, small, borderless **`tag`** input directly below the amount input with non-shifting inline tag suggestions as you type (new tags are automatically stored in the `tags` table in `expense_tracker.db`).
-- Pill-shaped blue right-arrow enter button beneath the suggestion slot, with a fixed-height error slot so the UI never shifts.
+- **Quick expense entry**: Opens on a plain black screen so you can type what you spent in `₹`, add a tag if you want, and tap the blue arrow to save. Any new tag you enter gets saved and suggested as you type next time.
+- **Easy view switch**: Tap the button at the top right to flip between adding an expense and viewing your details.
+- **History**: Lists your saved entries with search and filters, loaded in pages from the local database.
+- **Income**: Lets you record income along with its source.
+- **Analytics**: Shows where your money goes across daily, weekly, monthly (default), and yearly views, with separate tabs for expenses and income.
+- **Settings**: Lets you set your name, pick a currency symbol, view your local database details, and export a backup file to `Downloads/expense-tracker`.
 
-### View 2 — Details Hub (`#000000` Black, Keyboard-Scrollable, 4 Pages)
-Ordered **History → Income → Analytics → Settings**, with a top-right button to flip back to Quick Expense Entry:
-1. **History (`TransactionsPage`)**: Paginated retrieval (`LIMIT` / `OFFSET`) from `expense_tracker.db`, filterable (`All`, `Expenses`, `Income`), searchable, and deletable.
-2. **Add Income (`AddIncomePage`)**: Record income amount and source with quick-select chips.
-3. **Analytics (`AnalyticsPage`)**: Daily, Weekly, **Monthly (default)**, and Yearly breakdown with separate **Expense** and **Income** views, period navigation, spotlight card, donut chart, and ranked bars.
-4. **Settings (`SettingsPage`)**: Set your **Name**, choose your **Currency**, inspect the **Local Database** (`expense_tracker.db`), and **Export Backup** directly to `Downloads/expense-tracker/`.
+## Storage
 
-## Running Tests & Building APK
+Everything is stored locally on your phone in an SQLite database file (`expense_tracker.db`). You do not need any server or internet connection to use it.
+
+## Build and test
 
 ```bash
 ./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
-Output APK: `app/build/outputs/apk/debug/app-debug.apk`
+
+The APK is saved at `app/build/outputs/apk/debug/app-debug.apk`.
