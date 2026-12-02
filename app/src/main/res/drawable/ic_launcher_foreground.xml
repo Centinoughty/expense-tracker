@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Main electric-blue analytics arc -->
+    <path
+        android:pathData="M70.01,74.49 A26,26 0 1 1 51.73,28.10"
+        android:strokeWidth="6"
+        android:strokeColor="#2563EB"
+        android:strokeLineCap="butt" />
+
+    <!-- Emerald green accent arc -->
+    <path
+        android:pathData="M56.27,28.10 A26,26 0 0 1 79.90,51.73"
+        android:strokeWidth="6"
+        android:strokeColor="#34D399"
+        android:strokeLineCap="butt" />
+
+    <!-- Soft coral accent arc -->
+    <path
+        android:pathData="M79.90,56.27 A26,26 0 0 1 73.32,71.40"
+        android:strokeWidth="6"
+        android:strokeColor="#F87171"
+        android:strokeLineCap="butt" />
+
+    <!-- Centered white Rupee (₹) symbol -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46.0,42.5 L62.5,42.5 L61.3,45.2 L46.0,45.2 Z" />
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M46.0,47.5 L60.6,47.5 L59.4,50.1 L46.0,50.1 Z" />
+
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M51.2,44.5 C55.4,44.5 57.6,46.8 57.6,50.1 C57.6,53.6 54.8,56.1 50.1,56.3 L59.4,65.5 L55.4,65.5 L46.0,56.2 L46.0,53.9 L49.8,53.9 C52.9,53.9 54.4,52.3 54.4,50.1 C54.4,47.9 52.8,46.6 49.8,46.6 L46.0,46.6 L46.0,44.5 Z" />
+
+</vector>
