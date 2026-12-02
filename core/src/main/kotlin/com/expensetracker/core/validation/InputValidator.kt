@@ -1,0 +1,74 @@
+package com.expensetracker.core.validation
+
+import java.math.BigDecimal
+import java.math.RoundingMode
+
+sealed interface ValidationResult<out T> {
+    data class Valid<T>(val value: T) : ValidationResult<T>
+    data class Invalid(val errorMessage: String) : ValidationResult<Nothing>
+}
+
+object InputValidator {
+
+    private const val MAX_TAG_LENGTH = 100
+    private const val MAX_NOTE_LENGTH = 255
+    private val MAX_AMOUNT = BigDecimal("999999999.99")
+
+    fun validateAmount(rawInput: String): ValidationResult<BigDecimal> {
+        val cleaned = rawInput.trim().replace(",", "")
+        if (cleaned.isEmpty()) {
+            return ValidationResult.Invalid("Please enter an amount")
+        }
+        val parsed = cleaned.toBigDecimalOrNull()
+            ?: return ValidationResult.Invalid("Enter a valid numeric amount")
+
+        if (parsed <= BigDecimal.ZERO) {
+            return ValidationResult.Invalid("Amount must be greater than zero")
+        }
+        if (parsed > MAX_AMOUNT) {
+            return ValidationResult.Invalid("Amount exceeds maximum supported limit")
+        }
+
+        val scaled = parsed.setScale(2, RoundingMode.HALF_UP)
+        return ValidationResult.Valid(scaled)
+    }
+
+    /**
+     * Normalizes an optional expense tag. Blank strings become null.
+     */
+    fun normalizeOptionalTag(rawTag: String?): ValidationResult<String?> {
+        val trimmed = rawTag?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            return ValidationResult.Valid(null)
+        }
+        if (trimmed.length > MAX_TAG_LENGTH) {
+            return ValidationResult.Invalid("Tag must be at most $MAX_TAG_LENGTH characters")
+        }
+        return ValidationResult.Valid(trimmed)
+    }
+
+    /**
+     * Income requires a non-blank source (e.g., "Salary", "Freelance").
+     */
+    fun validateIncomeSource(rawSource: String): ValidationResult<String> {
+        val trimmed = rawSource.trim()
+        if (trimmed.isEmpty()) {
+            return ValidationResult.Invalid("Please enter an income source")
+        }
+        if (trimmed.length > MAX_TAG_LENGTH) {
+            return ValidationResult.Invalid("Source must be at most $MAX_TAG_LENGTH characters")
+        }
+        return ValidationResult.Valid(trimmed)
+    }
+
+    fun normalizeOptionalNote(rawNote: String?): ValidationResult<String?> {
+        val trimmed = rawNote?.trim().orEmpty()
+        if (trimmed.isEmpty()) {
+            return ValidationResult.Valid(null)
+        }
+        if (trimmed.length > MAX_NOTE_LENGTH) {
+            return ValidationResult.Invalid("Note must be at most $MAX_NOTE_LENGTH characters")
+        }
+        return ValidationResult.Valid(trimmed)
+    }
+}
