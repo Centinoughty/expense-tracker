@@ -15,10 +15,3 @@ This is a vibe coded project — a simple Android app for tracking your daily ex
 
 Everything is stored locally on your phone in an SQLite database file (`expense_tracker.db`). You do not need any server or internet connection to use it.
 
-## Build and test
-
-```bash
-./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
-```
-
-The APK is saved at `app/build/outputs/apk/debug/app-debug.apk`.
