@@ -24,6 +24,8 @@ captures/
 *.class
 *.jks
 *.keystore
+*.p12
+keystore.properties
 
 # Logs & OS artifacts
 *.log
