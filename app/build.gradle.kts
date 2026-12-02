@@ -1,3 +1,4 @@
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -6,11 +7,18 @@ plugins {
     alias(libs.plugins.kotlin.compose)
 }
 
-val keystorePropertiesFile = rootProject.file("keystore.properties")
+val localKeystoreFile = rootProject.file("keystore.properties")
+val backupKeystoreFile = File(
+    System.getProperty("user.home"),
+    ".android/keystores/expense-tracker/keystore.properties"
+)
+val keystorePropertiesFile = when {
+    localKeystoreFile.exists() -> localKeystoreFile
+    backupKeystoreFile.exists() -> backupKeystoreFile
+    else -> null
+}
 val keystoreProperties = Properties().apply {
-    if (keystorePropertiesFile.exists()) {
-        keystorePropertiesFile.inputStream().use(::load)
-    }
+    keystorePropertiesFile?.inputStream()?.use(::load)
 }
 
 android {
@@ -22,8 +30,8 @@ android {
         applicationId = "com.expensetracker.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -43,8 +51,11 @@ android {
             !alias.isNullOrBlank() &&
             !keyPass.isNullOrBlank()
         ) {
+            val resolvedStoreFile = File(storePath).let { f ->
+                if (f.isAbsolute) f else rootProject.file(storePath)
+            }
             create("release") {
-                storeFile = rootProject.file(storePath)
+                storeFile = resolvedStoreFile
                 storePassword = storePass
                 keyAlias = alias
                 keyPassword = keyPass
@@ -89,6 +100,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     packaging {

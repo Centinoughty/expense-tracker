@@ -42,6 +42,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import com.expensetracker.app.BuildConfig
 import com.expensetracker.app.ui.components.LocalDatabaseBadge
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.theme.ActionBlue
@@ -271,5 +272,12 @@ fun SettingsPage(
                 }
             }
         }
+
+        Text(
+            text = "Expense Tracker v${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
     }
 }
