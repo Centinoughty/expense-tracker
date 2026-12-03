@@ -39,22 +39,30 @@ import androidx.compose.ui.unit.dp
 import com.expensetracker.app.ui.state.AnalyticsViewMode
 import com.expensetracker.app.ui.state.DetailsTab
 import com.expensetracker.app.ui.state.MainUiState
+import com.expensetracker.app.ui.state.SettingsSubPage
 import com.expensetracker.app.ui.state.TransactionFilter
 import com.expensetracker.app.ui.theme.ActionBlueBright
 import com.expensetracker.app.ui.theme.ActionBlueContainer
 import com.expensetracker.app.ui.theme.DarkOutline
+import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
+import com.expensetracker.core.model.TransactionType
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailsHubScreen(
     state: MainUiState,
+    hasNotificationPermission: Boolean,
+    onRequestNotificationPermission: () -> Unit,
     onSelectTab: (DetailsTab) -> Unit,
     onFlipToQuickAdd: () -> Unit,
     // Transactions callbacks
     onTransactionFilterSelected: (TransactionFilter) -> Unit,
     onTransactionSearchQueryChanged: (String) -> Unit,
+    onDateFilterPresetSelected: (DateFilterPreset) -> Unit,
+    onCustomDateRangeSelected: (LocalDate, LocalDate) -> Unit,
     onDeleteTransaction: (Transaction) -> Unit,
     onRefreshTransactions: () -> Unit,
     onLoadMoreTransactions: () -> Unit,
@@ -67,9 +75,17 @@ fun DetailsHubScreen(
     onStepAnalyticsPeriod: (Int) -> Unit,
     onSelectAnalyticsViewMode: (AnalyticsViewMode) -> Unit,
     // Settings callbacks
+    onOpenSettingsSubPage: (SettingsSubPage) -> Unit,
     onNameChanged: (String) -> Unit,
+    onPhoneChanged: (String) -> Unit,
     onCurrencyChanged: (String) -> Unit,
     onSaveProfile: () -> Unit,
+    onSelectCategoryTab: (TransactionType) -> Unit,
+    onAddCategory: (String, TransactionType) -> Unit,
+    onEditCategory: (Long, String) -> Unit,
+    onDeleteCategory: (Long) -> Unit,
+    onSaveMonthlyBudget: (String?, String) -> Unit,
+    onDeleteBudget: (Long) -> Unit,
     onExportBackup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -164,6 +180,8 @@ fun DetailsHubScreen(
                     state = state,
                     onFilterSelected = onTransactionFilterSelected,
                     onSearchQueryChanged = onTransactionSearchQueryChanged,
+                    onDateFilterPresetSelected = onDateFilterPresetSelected,
+                    onCustomDateRangeSelected = onCustomDateRangeSelected,
                     onDeleteTransaction = onDeleteTransaction,
                     onRefresh = onRefreshTransactions,
                     onLoadMore = onLoadMoreTransactions
@@ -185,9 +203,19 @@ fun DetailsHubScreen(
 
                 DetailsTab.SETTINGS -> SettingsPage(
                     state = state,
+                    hasNotificationPermission = hasNotificationPermission,
+                    onRequestNotificationPermission = onRequestNotificationPermission,
+                    onOpenSubPage = onOpenSettingsSubPage,
                     onNameChanged = onNameChanged,
+                    onPhoneChanged = onPhoneChanged,
                     onCurrencyChanged = onCurrencyChanged,
                     onSaveProfile = onSaveProfile,
+                    onSelectCategoryTab = onSelectCategoryTab,
+                    onAddCategory = onAddCategory,
+                    onEditCategory = onEditCategory,
+                    onDeleteCategory = onDeleteCategory,
+                    onSaveMonthlyBudget = onSaveMonthlyBudget,
+                    onDeleteBudget = onDeleteBudget,
                     onExportBackup = onExportBackup
                 )
             }

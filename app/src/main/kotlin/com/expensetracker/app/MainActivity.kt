@@ -36,10 +36,13 @@ import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.expensetracker.app.data.BudgetNotificationHelper
 import com.expensetracker.app.data.DatabaseBackupExporter
 import com.expensetracker.app.ui.screens.DetailsHubScreen
 import com.expensetracker.app.ui.screens.QuickExpenseScreen
+import com.expensetracker.app.ui.state.DetailsTab
 import com.expensetracker.app.ui.state.MainViewModel
+import com.expensetracker.app.ui.state.SettingsSubPage
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
@@ -56,6 +59,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BudgetNotificationHelper.ensureChannel(applicationContext)
         enableEdgeToEdge()
         setContent {
             ExpenseTrackerTheme {
@@ -73,6 +77,25 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val view = LocalView.current
+
+    var hasNotificationPermission by remember {
+        mutableStateOf(BudgetNotificationHelper.hasNotificationPermission(context))
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotificationPermission = granted
+        if (!granted) {
+            viewModel.notifyMessage("Notification permission denied; budget warnings won't appear in status bar")
+        }
+    }
+
+    fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     // Keep system bar icons white against the pure-black background across both views
     SideEffect {
@@ -130,8 +153,25 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
         }
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.budgetAlerts.collectLatest { alerts ->
+            val currency = viewModel.uiState.value.userSettings.currencySymbol
+            val posted = BudgetNotificationHelper.showBudgetAlerts(context, alerts, currency)
+            if (!posted && alerts.isNotEmpty()) {
+                val first = alerts.first()
+                snackbarHostState.showSnackbar("${first.title}: ${first.formatMessage(currency)}")
+            }
+        }
+    }
+
     BackHandler(enabled = showDetailsView) {
-        showDetailsView = false
+        if (state.selectedDetailsTab == DetailsTab.SETTINGS &&
+            state.settingsSubPage != SettingsSubPage.MENU
+        ) {
+            viewModel.openSettingsSubPage(SettingsSubPage.MENU)
+        } else {
+            showDetailsView = false
+        }
     }
 
     Scaffold(
@@ -161,10 +201,14 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                 } else {
                     DetailsHubScreen(
                         state = state,
+                        hasNotificationPermission = hasNotificationPermission,
+                        onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
                         onSelectTab = viewModel::selectDetailsTab,
                         onFlipToQuickAdd = { showDetailsView = false },
                         onTransactionFilterSelected = viewModel::onTransactionFilterSelected,
                         onTransactionSearchQueryChanged = viewModel::onTransactionSearchQueryChanged,
+                        onDateFilterPresetSelected = viewModel::onDateFilterPresetSelected,
+                        onCustomDateRangeSelected = viewModel::onCustomDateRangeSelected,
                         onDeleteTransaction = viewModel::deleteTransaction,
                         onRefreshTransactions = viewModel::refreshFromDatabase,
                         onLoadMoreTransactions = viewModel::loadNextTransactionsPage,
@@ -174,9 +218,25 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         onSelectAnalyticsPeriod = viewModel::selectAnalyticsPeriod,
                         onStepAnalyticsPeriod = viewModel::stepAnalyticsPeriod,
                         onSelectAnalyticsViewMode = viewModel::selectAnalyticsViewMode,
+                        onOpenSettingsSubPage = { subPage ->
+                            if (subPage == SettingsSubPage.BUDGETS) {
+                                requestNotificationPermissionIfNeeded()
+                            }
+                            viewModel.openSettingsSubPage(subPage)
+                        },
                         onNameChanged = viewModel::onNameDraftChanged,
+                        onPhoneChanged = viewModel::onPhoneDraftChanged,
                         onCurrencyChanged = viewModel::onCurrencyDraftChanged,
                         onSaveProfile = viewModel::saveUserProfile,
+                        onSelectCategoryTab = viewModel::selectCategoryManagementTab,
+                        onAddCategory = viewModel::addCategory,
+                        onEditCategory = viewModel::updateCategory,
+                        onDeleteCategory = viewModel::deleteCategory,
+                        onSaveMonthlyBudget = { catName, limit ->
+                            requestNotificationPermissionIfNeeded()
+                            viewModel.saveMonthlyBudget(catName, limit)
+                        },
+                        onDeleteBudget = viewModel::deleteBudget,
                         onExportBackup = ::triggerBackupExport
                     )
                 }

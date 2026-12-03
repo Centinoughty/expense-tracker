@@ -1,9 +1,14 @@
 package com.expensetracker.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +35,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +43,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
@@ -47,6 +55,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.expensetracker.app.ui.components.formatCurrency
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.state.MainViewModel
@@ -56,15 +65,6 @@ import com.expensetracker.app.ui.theme.DarkOutline
 import com.expensetracker.app.ui.theme.ExpenseCoral
 import com.expensetracker.app.ui.theme.IncomeEmerald
 import com.expensetracker.app.ui.theme.IncomeEmeraldSoft
-
-private val DEFAULT_INCOME_SOURCES = listOf(
-    "Salary",
-    "Freelance",
-    "Business",
-    "Bonus",
-    "Investments",
-    "Gift"
-)
 
 @Composable
 fun AddIncomePage(
@@ -78,6 +78,8 @@ fun AddIncomePage(
     val currency = state.userSettings.currencySymbol
 
     var amountSelection by remember { mutableStateOf(TextRange.Zero) }
+    var sourceSelection by remember { mutableStateOf(TextRange.Zero) }
+
     LaunchedEffect(state.incomeAmountInput) {
         amountSelection = if (state.incomeAmountInput.isEmpty()) {
             TextRange.Zero
@@ -85,6 +87,17 @@ fun AddIncomePage(
             TextRange(
                 amountSelection.start.coerceIn(0, state.incomeAmountInput.length),
                 amountSelection.end.coerceIn(0, state.incomeAmountInput.length)
+            )
+        }
+    }
+
+    LaunchedEffect(state.incomeSourceInput) {
+        sourceSelection = if (state.incomeSourceInput.isEmpty()) {
+            TextRange.Zero
+        } else {
+            TextRange(
+                sourceSelection.start.coerceIn(0, state.incomeSourceInput.length),
+                sourceSelection.end.coerceIn(0, state.incomeSourceInput.length)
             )
         }
     }
@@ -134,7 +147,7 @@ fun AddIncomePage(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
                     text = "Record Income",
@@ -191,11 +204,17 @@ fun AddIncomePage(
                 )
 
                 OutlinedTextField(
-                    value = state.incomeSourceInput,
-                    onValueChange = onSourceChanged,
+                    value = TextFieldValue(
+                        text = state.incomeSourceInput,
+                        selection = sourceSelection
+                    ),
+                    onValueChange = { newValue ->
+                        sourceSelection = newValue.selection
+                        onSourceChanged(newValue.text)
+                    },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Income Source") },
-                    placeholder = { Text("e.g., Salary, Freelance, Dividend") },
+                    label = { Text("Income Category / Source") },
+                    placeholder = { Text("e.g., Salary, Freelance") },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.AccountBalanceWallet,
@@ -222,32 +241,76 @@ fun AddIncomePage(
                     )
                 )
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                // As-you-type autocomplete suggestions from managed Income categories
+                AnimatedVisibility(
+                    visible = state.incomeSourceSuggestions.isNotEmpty(),
+                    enter = fadeIn(animationSpec = tween(140)),
+                    exit = fadeOut(animationSpec = tween(120))
                 ) {
-                    DEFAULT_INCOME_SOURCES.forEach { source ->
-                        val isSelected = state.incomeSourceInput.equals(source, ignoreCase = true)
-                        FilterChip(
-                            selected = isSelected,
-                            onClick = { onSourceChanged(if (isSelected) "" else source) },
-                            label = { Text(source) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = IncomeEmeraldSoft,
-                                selectedLabelColor = IncomeEmerald
-                            )
-                        )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        state.incomeSourceSuggestions.forEach { suggestion ->
+                            Surface(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable {
+                                        sourceSelection = TextRange(suggestion.length)
+                                        onSourceChanged(suggestion)
+                                    },
+                                shape = RoundedCornerShape(50),
+                                color = IncomeEmeraldSoft
+                            ) {
+                                Text(
+                                    text = suggestion,
+                                    color = IncomeEmerald,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
-                AnimatedVisibility(visible = state.incomeError != null) {
-                    Text(
-                        text = state.incomeError.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ExpenseCoral
-                    )
+                // Configured income categories for quick one-tap selection
+                if (state.incomeCategories.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        state.incomeCategories.forEach { category ->
+                            val isSelected = state.incomeSourceInput.equals(category.name, ignoreCase = true)
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = {
+                                    val next = if (isSelected) "" else category.name
+                                    sourceSelection = TextRange(next.length)
+                                    onSourceChanged(next)
+                                },
+                                label = { Text(category.name) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = IncomeEmeraldSoft,
+                                    selectedLabelColor = IncomeEmerald
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    androidx.compose.animation.AnimatedVisibility(visible = state.incomeError != null) {
+                        Text(
+                            text = state.incomeError.orEmpty(),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = ExpenseCoral
+                        )
+                    }
                 }
 
                 Button(

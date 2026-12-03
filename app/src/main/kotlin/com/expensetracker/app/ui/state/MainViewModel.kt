@@ -5,11 +5,15 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.expensetracker.app.data.LocalConfigStore
 import com.expensetracker.core.analytics.AnalyticsCalculator
+import com.expensetracker.core.analytics.BudgetAlertEvaluator
 import com.expensetracker.core.analytics.PeriodRangeCalculator
 import com.expensetracker.core.data.ExpenseRepository
+import com.expensetracker.core.model.BudgetAlert
+import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.LocalDatabaseInfo
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
+import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.model.UserSettings
 import com.expensetracker.core.validation.InputValidator
 import com.expensetracker.core.validation.ValidationResult
@@ -22,6 +26,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.time.LocalDate
 
 class MainViewModel(
     private val repository: ExpenseRepository,
@@ -35,6 +40,9 @@ class MainViewModel(
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    private val _budgetAlerts = MutableSharedFlow<List<BudgetAlert>>(extraBufferCapacity = 8)
+    val budgetAlerts: SharedFlow<List<BudgetAlert>> = _budgetAlerts.asSharedFlow()
 
     private var historyLoadJob: Job? = null
     private var analyticsLoadJob: Job? = null
@@ -50,12 +58,32 @@ class MainViewModel(
         return MainUiState(
             userSettings = cachedProfile,
             nameDraft = cachedProfile.userName,
+            phoneDraft = cachedProfile.phoneNumber,
             currencyDraft = cachedProfile.currencySymbol
         )
     }
 
     fun selectDetailsTab(tab: DetailsTab) {
-        _uiState.update { it.copy(selectedDetailsTab = tab) }
+        _uiState.update {
+            it.copy(
+                selectedDetailsTab = tab,
+                settingsSubPage = if (tab == DetailsTab.SETTINGS) it.settingsSubPage else SettingsSubPage.MENU
+            )
+        }
+    }
+
+    fun openSettingsSubPage(subPage: SettingsSubPage) {
+        _uiState.update {
+            it.copy(
+                settingsSubPage = subPage,
+                categoryError = null,
+                budgetError = null,
+                profileError = null
+            )
+        }
+        if (subPage == SettingsSubPage.BUDGETS) {
+            refreshBudgetsAndProgress()
+        }
     }
 
     // --- Quick Expense Entry (View 1) ---
@@ -91,24 +119,17 @@ class MainViewModel(
             _uiState.update { it.copy(isSubmittingExpense = true, expenseError = null) }
             repository.addExpense(amount = amount, tag = tag, note = null).fold(
                 onSuccess = {
-                    val currentTags = _uiState.value.availableTags
-                    val refreshedTags = repository.getAllTags().getOrElse {
-                        if (tag != null && currentTags.none { existing -> existing.equals(tag, ignoreCase = true) }) {
-                            listOf(tag) + currentTags
-                        } else {
-                            currentTags
-                        }
-                    }
                     _uiState.update {
                         it.copy(
                             expenseAmountInput = "",
                             expenseTagInput = "",
-                            isSubmittingExpense = false,
-                            availableTags = refreshedTags
+                            isSubmittingExpense = false
                         )
                     }
+                    refreshCategories()
                     loadFirstTransactionsPage()
                     loadPeriodAnalytics()
+                    evaluateAndDispatchBudgetAlerts(affectedCategory = tag)
                     val label = tag?.let { " ($it)" }.orEmpty()
                     _messages.tryEmit("Expense added$label")
                 },
@@ -164,6 +185,7 @@ class MainViewModel(
                             isSubmittingIncome = false
                         )
                     }
+                    refreshCategories()
                     loadFirstTransactionsPage()
                     loadPeriodAnalytics()
                     _messages.tryEmit("Income added from $source")
@@ -180,7 +202,7 @@ class MainViewModel(
         }
     }
 
-    // --- Paginated History ---
+    // --- Paginated History with Search & Date Filters ---
 
     fun onTransactionFilterSelected(filter: TransactionFilter) {
         if (_uiState.value.transactionFilter == filter) return
@@ -193,10 +215,40 @@ class MainViewModel(
         loadFirstTransactionsPage()
     }
 
+    fun onDateFilterPresetSelected(preset: DateFilterPreset) {
+        if (preset == DateFilterPreset.CUSTOM) return
+        _uiState.update {
+            it.copy(
+                dateFilterPreset = preset,
+                customStartDate = null,
+                customEndDate = null
+            )
+        }
+        loadFirstTransactionsPage()
+    }
+
+    fun onCustomDateRangeSelected(startDate: LocalDate, endDate: LocalDate) {
+        val orderedStart = if (startDate.isAfter(endDate)) endDate else startDate
+        val orderedEnd = if (startDate.isAfter(endDate)) startDate else endDate
+        _uiState.update {
+            it.copy(
+                dateFilterPreset = DateFilterPreset.CUSTOM,
+                customStartDate = orderedStart,
+                customEndDate = orderedEnd
+            )
+        }
+        loadFirstTransactionsPage()
+    }
+
     fun loadFirstTransactionsPage() {
         historyLoadJob?.cancel()
         historyLoadJob = viewModelScope.launch {
             val state = _uiState.value
+            val (startBound, endBound) = PeriodRangeCalculator.computeDateFilterBounds(
+                preset = state.dateFilterPreset,
+                customStartDate = state.customStartDate,
+                customEndDate = state.customEndDate
+            )
             _uiState.update {
                 it.copy(
                     isLoadingTransactions = true,
@@ -207,7 +259,9 @@ class MainViewModel(
                 page = 0,
                 pageSize = pageSize,
                 typeFilter = state.transactionFilter.type,
-                searchQuery = state.transactionSearchQuery
+                searchQuery = state.transactionSearchQuery,
+                startInclusive = startBound,
+                endExclusive = endBound
             ).onSuccess { resultPage ->
                 _uiState.update {
                     it.copy(
@@ -230,13 +284,20 @@ class MainViewModel(
             return
         }
         val nextPage = state.currentTransactionsPage + 1
+        val (startBound, endBound) = PeriodRangeCalculator.computeDateFilterBounds(
+            preset = state.dateFilterPreset,
+            customStartDate = state.customStartDate,
+            customEndDate = state.customEndDate
+        )
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMoreTransactions = true) }
             repository.getTransactionsPage(
                 page = nextPage,
                 pageSize = pageSize,
                 typeFilter = state.transactionFilter.type,
-                searchQuery = state.transactionSearchQuery
+                searchQuery = state.transactionSearchQuery,
+                startInclusive = startBound,
+                endExclusive = endBound
             ).onSuccess { resultPage ->
                 _uiState.update { current ->
                     val existingIds = current.transactions.asSequence().map { it.id }.toHashSet()
@@ -261,6 +322,7 @@ class MainViewModel(
                 onSuccess = {
                     loadFirstTransactionsPage()
                     loadPeriodAnalytics()
+                    refreshBudgetsAndProgress()
                     _messages.tryEmit("Transaction deleted")
                 },
                 onFailure = { error ->
@@ -335,10 +397,178 @@ class MainViewModel(
         }
     }
 
-    // --- Settings: Name, Currency, Backup ---
+    // --- Settings: Category Management ---
+
+    fun selectCategoryManagementTab(type: TransactionType) {
+        _uiState.update { it.copy(categoryManagementTab = type, categoryError = null) }
+    }
+
+    fun addCategory(name: String, type: TransactionType) {
+        val validation = InputValidator.validateCategoryName(name)
+        if (validation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(categoryError = validation.errorMessage) }
+            return
+        }
+        val cleanName = (validation as ValidationResult.Valid).value
+        viewModelScope.launch {
+            repository.addCategory(cleanName, type).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(categoryError = null) }
+                    refreshCategories()
+                    _messages.tryEmit("Category \"$cleanName\" added")
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(categoryError = error.message ?: "Failed to add category") }
+                }
+            )
+        }
+    }
+
+    fun updateCategory(categoryId: Long, newName: String) {
+        val validation = InputValidator.validateCategoryName(newName)
+        if (validation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(categoryError = validation.errorMessage) }
+            return
+        }
+        val cleanName = (validation as ValidationResult.Valid).value
+        viewModelScope.launch {
+            repository.updateCategory(categoryId, cleanName).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(categoryError = null) }
+                    refreshCategories()
+                    loadFirstTransactionsPage()
+                    loadPeriodAnalytics()
+                    refreshBudgetsAndProgress()
+                    _messages.tryEmit("Category updated")
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(categoryError = error.message ?: "Failed to update category") }
+                }
+            )
+        }
+    }
+
+    fun deleteCategory(categoryId: Long) {
+        viewModelScope.launch {
+            repository.deleteCategory(categoryId).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(categoryError = null) }
+                    refreshCategories()
+                    refreshBudgetsAndProgress()
+                    _messages.tryEmit("Category deleted")
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(categoryError = error.message ?: "Failed to delete category") }
+                }
+            )
+        }
+    }
+
+    private suspend fun refreshCategories() {
+        val allCategories = repository.getCategories().getOrNull() ?: return
+        _uiState.update { state ->
+            state.copy(
+                expenseCategories = allCategories.filter { it.type == TransactionType.EXPENSE },
+                incomeCategories = allCategories.filter { it.type == TransactionType.INCOME }
+            )
+        }
+    }
+
+    // --- Settings: Budget Management & Alerts ---
+
+    fun saveMonthlyBudget(categoryName: String?, rawLimit: String) {
+        val validation = InputValidator.validateAmount(rawLimit)
+        if (validation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(budgetError = validation.errorMessage) }
+            return
+        }
+        val limit = (validation as ValidationResult.Valid).value
+        viewModelScope.launch {
+            repository.upsertBudget(categoryName, limit).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(budgetError = null) }
+                    refreshBudgetsAndProgress()
+                    val label = categoryName ?: "Overall monthly"
+                    _messages.tryEmit("$label budget saved")
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(budgetError = error.message ?: "Failed to save budget") }
+                }
+            )
+        }
+    }
+
+    fun deleteBudget(budgetId: Long) {
+        viewModelScope.launch {
+            repository.deleteBudget(budgetId).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(budgetError = null) }
+                    refreshBudgetsAndProgress()
+                    _messages.tryEmit("Budget removed")
+                },
+                onFailure = { error ->
+                    _uiState.update { it.copy(budgetError = error.message ?: "Failed to delete budget") }
+                }
+            )
+        }
+    }
+
+    private fun refreshBudgetsAndProgress() {
+        viewModelScope.launch {
+            val budgets = repository.getBudgets().getOrElse { return@launch }
+            val monthRange = PeriodRangeCalculator.computeRange(StatsPeriod.MONTHLY, 0)
+            val monthTx = repository.getTransactionsInRange(
+                startInclusive = monthRange.startInclusive,
+                endExclusive = monthRange.endExclusive
+            ).getOrElse { emptyList() }
+            val progress = BudgetAlertEvaluator.computeProgress(monthTx, budgets)
+            _uiState.update {
+                it.copy(
+                    budgets = budgets,
+                    budgetProgressList = progress
+                )
+            }
+        }
+    }
+
+    private suspend fun evaluateAndDispatchBudgetAlerts(affectedCategory: String?) {
+        val budgets = repository.getBudgets().getOrNull().orEmpty()
+        if (budgets.isEmpty()) return
+
+        val monthRange = PeriodRangeCalculator.computeRange(StatsPeriod.MONTHLY, 0)
+        val monthTx = repository.getTransactionsInRange(
+            startInclusive = monthRange.startInclusive,
+            endExclusive = monthRange.endExclusive
+        ).getOrElse { return }
+
+        val monthKey = PeriodRangeCalculator.currentMonthKey()
+        val alreadyNotified = repository.getNotifiedThresholds(monthKey).getOrElse { emptySet() }
+
+        val alerts = BudgetAlertEvaluator.evaluateAlerts(
+            monthTransactions = monthTx,
+            budgets = budgets,
+            alreadyNotifiedKeys = alreadyNotified,
+            affectedCategory = affectedCategory
+        )
+
+        val progress = BudgetAlertEvaluator.computeProgress(monthTx, budgets)
+        _uiState.update { it.copy(budgets = budgets, budgetProgressList = progress) }
+
+        if (alerts.isNotEmpty()) {
+            val keysToMark = alerts.flatMap { BudgetAlertEvaluator.keysToMarkNotified(it) }
+            repository.markThresholdsNotified(monthKey, keysToMark)
+            _budgetAlerts.tryEmit(alerts)
+        }
+    }
+
+    // --- Settings: Profile (Name, Phone, Currency) & Backup ---
 
     fun onNameDraftChanged(value: String) {
         _uiState.update { it.copy(nameDraft = value, profileError = null) }
+    }
+
+    fun onPhoneDraftChanged(value: String) {
+        _uiState.update { it.copy(phoneDraft = value, profileError = null) }
     }
 
     fun onCurrencyDraftChanged(value: String) {
@@ -352,8 +582,16 @@ class MainViewModel(
             _uiState.update { it.copy(profileError = "Name must be 100 characters or fewer") }
             return
         }
+        val phoneResult = InputValidator.validatePhoneNumber(state.phoneDraft)
+        if (phoneResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(profileError = phoneResult.errorMessage) }
+            return
+        }
+        val validPhone = (phoneResult as ValidationResult.Valid).value
+
         val newSettings = UserSettings(
             userName = trimmedName,
+            phoneNumber = validPhone,
             currencySymbol = state.currencyDraft.trim().ifBlank { "₹" }
         )
 
@@ -368,17 +606,18 @@ class MainViewModel(
                         it.copy(
                             userSettings = saved,
                             nameDraft = saved.userName,
+                            phoneDraft = saved.phoneNumber,
                             currencyDraft = saved.currencySymbol,
                             isSavingProfile = false
                         )
                     }
-                    _messages.tryEmit("Settings saved")
+                    _messages.tryEmit("Profile saved")
                 },
                 onFailure = { error ->
                     _uiState.update {
                         it.copy(
                             isSavingProfile = false,
-                            profileError = error.message ?: "Failed to save settings"
+                            profileError = error.message ?: "Failed to save profile"
                         )
                     }
                 }
@@ -399,9 +638,13 @@ class MainViewModel(
             val dbInfo = repository.initialize().getOrElse {
                 LocalDatabaseInfo(isReady = false)
             }
-            val loadedTags = repository.getAllTags().getOrElse { _uiState.value.availableTags }
+            val allCategories = repository.getCategories().getOrElse { emptyList() }
             val loadedSettings = repository.getUserSettings().getOrNull()?.let { dbSettings ->
-                val merged = if (dbSettings.userName.isBlank() && _uiState.value.userSettings.userName.isNotBlank()) {
+                val merged = if (dbSettings.userName.isBlank() &&
+                    dbSettings.phoneNumber.isBlank() &&
+                    (_uiState.value.userSettings.userName.isNotBlank() ||
+                        _uiState.value.userSettings.phoneNumber.isNotBlank())
+                ) {
                     _uiState.value.userSettings
                 } else {
                     dbSettings
@@ -413,15 +656,18 @@ class MainViewModel(
             _uiState.update {
                 it.copy(
                     databaseInfo = dbInfo,
-                    availableTags = loadedTags,
+                    expenseCategories = allCategories.filter { c -> c.type == TransactionType.EXPENSE },
+                    incomeCategories = allCategories.filter { c -> c.type == TransactionType.INCOME },
                     userSettings = loadedSettings,
                     nameDraft = loadedSettings.userName,
+                    phoneDraft = loadedSettings.phoneNumber,
                     currencyDraft = loadedSettings.currencySymbol
                 )
             }
         }
         loadFirstTransactionsPage()
         loadPeriodAnalytics()
+        refreshBudgetsAndProgress()
     }
 
     companion object {

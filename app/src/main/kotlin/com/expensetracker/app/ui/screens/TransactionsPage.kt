@@ -2,6 +2,7 @@ package com.expensetracker.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,11 +18,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -29,6 +32,9 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DateRangePicker
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -38,6 +44,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,15 +71,25 @@ import com.expensetracker.app.ui.theme.ExpenseCoralSoft
 import com.expensetracker.app.ui.theme.IncomeEmerald
 import com.expensetracker.app.ui.theme.IncomeEmeraldSoft
 import com.expensetracker.core.analytics.AnalyticsCalculator
+import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionType
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
+private val SHORT_DATE_FMT = DateTimeFormatter.ofPattern("MMM d")
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransactionsPage(
     state: MainUiState,
     onFilterSelected: (TransactionFilter) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
+    onDateFilterPresetSelected: (DateFilterPreset) -> Unit,
+    onCustomDateRangeSelected: (LocalDate, LocalDate) -> Unit,
     onDeleteTransaction: (Transaction) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
@@ -80,6 +97,7 @@ fun TransactionsPage(
 ) {
     val currency = state.userSettings.currencySymbol
     var pendingDelete by remember { mutableStateOf<Transaction?>(null) }
+    var showCustomDatePicker by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
     // Trigger next DB page load when scrolling near the bottom
@@ -111,7 +129,7 @@ fun TransactionsPage(
             )
         }
 
-        // Search & refresh row
+        // Search (by name, category, amount) & refresh row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -120,7 +138,7 @@ fun TransactionsPage(
                 value = state.transactionSearchQuery,
                 onValueChange = onSearchQueryChanged,
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("Search tag, source, or amount") },
+                placeholder = { Text("Search by name or category") },
                 leadingIcon = {
                     Icon(Icons.Rounded.Search, contentDescription = null)
                 },
@@ -142,7 +160,7 @@ fun TransactionsPage(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Filter chips + paginated count
+        // Type filter chips + paginated count
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -166,7 +184,51 @@ fun TransactionsPage(
             }
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
+        // Date filter chips (All Dates, Today, This Week, This Month, Custom)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            DateFilterPreset.entries.forEach { preset ->
+                val isSelected = state.dateFilterPreset == preset
+                val label = if (preset == DateFilterPreset.CUSTOM &&
+                    state.dateFilterPreset == DateFilterPreset.CUSTOM &&
+                    state.customStartDate != null &&
+                    state.customEndDate != null
+                ) {
+                    "${SHORT_DATE_FMT.format(state.customStartDate)} – ${SHORT_DATE_FMT.format(state.customEndDate)}"
+                } else {
+                    preset.label
+                }
+                FilterChip(
+                    selected = isSelected,
+                    onClick = {
+                        if (preset == DateFilterPreset.CUSTOM) {
+                            showCustomDatePicker = true
+                        } else {
+                            onDateFilterPresetSelected(preset)
+                        }
+                    },
+                    leadingIcon = if (preset == DateFilterPreset.CUSTOM) {
+                        {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    } else {
+                        null
+                    },
+                    label = { Text(label) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
 
         val items = state.transactions
         if (items.isEmpty() && !state.isLoadingTransactions) {
@@ -225,6 +287,50 @@ fun TransactionsPage(
                     }
                 }
             }
+        }
+    }
+
+    if (showCustomDatePicker) {
+        val dateRangePickerState = rememberDateRangePickerState()
+        DatePickerDialog(
+            onDismissRequest = { showCustomDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    enabled = dateRangePickerState.selectedStartDateMillis != null,
+                    onClick = {
+                        val startMs = dateRangePickerState.selectedStartDateMillis
+                        val endMs = dateRangePickerState.selectedEndDateMillis ?: startMs
+                        if (startMs != null && endMs != null) {
+                            val startDate = Instant.ofEpochMilli(startMs)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                            val endDate = Instant.ofEpochMilli(endMs)
+                                .atZone(ZoneOffset.UTC)
+                                .toLocalDate()
+                            onCustomDateRangeSelected(startDate, endDate)
+                        }
+                        showCustomDatePicker = false
+                    }
+                ) {
+                    Text("Apply", color = ActionBlueBright)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DateRangePicker(
+                state = dateRangePickerState,
+                title = {
+                    Text(
+                        text = "Select Date Range",
+                        modifier = Modifier.padding(start = 24.dp, top = 16.dp)
+                    )
+                },
+                modifier = Modifier.height(460.dp)
+            )
         }
     }
 
@@ -314,6 +420,15 @@ private fun TransactionRowCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                if (!transaction.note.isNullOrBlank()) {
+                    Text(
+                        text = transaction.note.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
                     text = formatTimestamp(transaction.createdAt),
                     style = MaterialTheme.typography.labelMedium,
