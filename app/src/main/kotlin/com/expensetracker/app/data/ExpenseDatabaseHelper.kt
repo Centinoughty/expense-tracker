@@ -41,11 +41,14 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
             """.trimIndent()
         )
         createTagsTable(db)
+        createCategoriesTable(db)
+        createBudgetsTables(db)
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS $TABLE_USER_SETTINGS (
                 $COL_ID INTEGER PRIMARY KEY CHECK($COL_ID = 1),
                 $COL_USER_NAME TEXT NOT NULL DEFAULT '',
+                $COL_PHONE_NUMBER TEXT NOT NULL DEFAULT '',
                 $COL_CURRENCY_SYMBOL TEXT NOT NULL DEFAULT '₹',
                 $COL_UPDATED_AT INTEGER NOT NULL
             )
@@ -53,8 +56,9 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
         db.execSQL(
             """
-            INSERT OR IGNORE INTO $TABLE_USER_SETTINGS ($COL_ID, $COL_USER_NAME, $COL_CURRENCY_SYMBOL, $COL_UPDATED_AT)
-            VALUES (1, '', '₹', 0)
+            INSERT OR IGNORE INTO $TABLE_USER_SETTINGS (
+                $COL_ID, $COL_USER_NAME, $COL_PHONE_NUMBER, $COL_CURRENCY_SYMBOL, $COL_UPDATED_AT
+            ) VALUES (1, '', '', '₹', 0)
             """.trimIndent()
         )
     }
@@ -62,7 +66,6 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createTagsTable(db)
-            // Backfill any distinct expense tags recorded in version 1
             db.execSQL(
                 """
                 INSERT OR IGNORE INTO $TABLE_TAGS ($COL_TAG_NAME, $COL_USAGE_COUNT, $COL_LAST_USED_AT)
@@ -72,6 +75,48 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                   AND $COL_TAG_OR_SOURCE IS NOT NULL
                   AND TRIM($COL_TAG_OR_SOURCE) != ''
                 GROUP BY LOWER(TRIM($COL_TAG_OR_SOURCE))
+                """.trimIndent()
+            )
+        }
+        if (oldVersion < 3) {
+            createCategoriesTable(db)
+            createBudgetsTables(db)
+
+            // Ensure phone_number column exists on user_settings
+            val hasPhoneColumn = db.rawQuery("PRAGMA table_info($TABLE_USER_SETTINGS)", null).use { c ->
+                var found = false
+                val nameIdx = c.getColumnIndex("name")
+                while (c.moveToNext()) {
+                    if (nameIdx >= 0 && c.getString(nameIdx) == COL_PHONE_NUMBER) {
+                        found = true
+                        break
+                    }
+                }
+                found
+            }
+            if (!hasPhoneColumn) {
+                db.execSQL(
+                    "ALTER TABLE $TABLE_USER_SETTINGS ADD COLUMN $COL_PHONE_NUMBER TEXT NOT NULL DEFAULT ''"
+                )
+            }
+
+            // Migrate existing expense tags and income sources into separate categories
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO $TABLE_CATEGORIES ($COL_CATEGORY_NAME, $COL_TYPE, $COL_CREATED_AT)
+                SELECT TRIM($COL_TAG_NAME), 'EXPENSE', $COL_LAST_USED_AT
+                FROM $TABLE_TAGS
+                WHERE TRIM($COL_TAG_NAME) != ''
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO $TABLE_CATEGORIES ($COL_CATEGORY_NAME, $COL_TYPE, $COL_CREATED_AT)
+                SELECT TRIM($COL_TAG_OR_SOURCE), $COL_TYPE, MAX($COL_CREATED_AT)
+                FROM $TABLE_TRANSACTIONS
+                WHERE $COL_TAG_OR_SOURCE IS NOT NULL
+                  AND TRIM($COL_TAG_OR_SOURCE) != ''
+                GROUP BY $COL_TYPE, LOWER(TRIM($COL_TAG_OR_SOURCE))
                 """.trimIndent()
             )
         }
@@ -96,9 +141,48 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
     }
 
+    private fun createCategoriesTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_CATEGORIES (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_CATEGORY_NAME TEXT NOT NULL COLLATE NOCASE,
+                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME')),
+                $COL_CREATED_AT INTEGER NOT NULL,
+                UNIQUE($COL_CATEGORY_NAME, $COL_TYPE)
+            )
+            """.trimIndent()
+        )
+    }
+
+    private fun createBudgetsTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_BUDGETS (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_BUDGET_KEY TEXT NOT NULL UNIQUE,
+                $COL_CATEGORY_NAME TEXT NULL,
+                $COL_MONTHLY_LIMIT TEXT NOT NULL,
+                $COL_UPDATED_AT INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_BUDGET_ALERTS (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_MONTH_KEY TEXT NOT NULL,
+                $COL_ALERT_KEY TEXT NOT NULL,
+                $COL_CREATED_AT INTEGER NOT NULL,
+                UNIQUE($COL_MONTH_KEY, $COL_ALERT_KEY)
+            )
+            """.trimIndent()
+        )
+    }
+
     companion object {
         const val DATABASE_NAME = "expense_tracker.db"
-        const val DATABASE_VERSION = 2
+        const val DATABASE_VERSION = 3
 
         const val TABLE_TRANSACTIONS = "transactions"
         const val COL_ID = "id"
@@ -113,8 +197,20 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val COL_USAGE_COUNT = "usage_count"
         const val COL_LAST_USED_AT = "last_used_at"
 
+        const val TABLE_CATEGORIES = "categories"
+        const val COL_CATEGORY_NAME = "name"
+
+        const val TABLE_BUDGETS = "budgets"
+        const val COL_BUDGET_KEY = "budget_key"
+        const val COL_MONTHLY_LIMIT = "monthly_limit"
+
+        const val TABLE_BUDGET_ALERTS = "budget_alerts_sent"
+        const val COL_MONTH_KEY = "month_key"
+        const val COL_ALERT_KEY = "alert_key"
+
         const val TABLE_USER_SETTINGS = "user_settings"
         const val COL_USER_NAME = "user_name"
+        const val COL_PHONE_NUMBER = "phone_number"
         const val COL_CURRENCY_SYMBOL = "currency_symbol"
         const val COL_UPDATED_AT = "updated_at"
     }

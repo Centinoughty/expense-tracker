@@ -4,7 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
+import com.expensetracker.core.analytics.BudgetAlertEvaluator
 import com.expensetracker.core.data.ExpenseRepository
+import com.expensetracker.core.model.Budget
+import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.LocalDatabaseInfo
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionPage
@@ -18,8 +21,7 @@ import java.time.Instant
 
 /**
  * Local file-backed SQLite implementation of [ExpenseRepository].
- * Persists transactions, tags, and settings into `expense_tracker.db` on device storage
- * and retrieves records using paginated SQL queries.
+ * Persists transactions, categories, budgets, and settings into `expense_tracker.db`.
  */
 class SqliteExpenseRepository(
     private val context: Context,
@@ -96,9 +98,11 @@ class SqliteExpenseRepository(
                     values
                 )
 
-                // Add new expense tags to the tags table if not already present
-                if (type == TransactionType.EXPENSE && tagOrSource != null) {
-                    upsertTag(db, tagOrSource, epochMs)
+                if (tagOrSource != null) {
+                    if (type == TransactionType.EXPENSE) {
+                        upsertTag(db, tagOrSource, epochMs)
+                    }
+                    ensureCategoryExists(db, tagOrSource, type, epochMs)
                 }
 
                 db.setTransactionSuccessful()
@@ -133,11 +137,31 @@ class SqliteExpenseRepository(
         )
     }
 
+    private fun ensureCategoryExists(
+        db: SQLiteDatabase,
+        name: String,
+        type: TransactionType,
+        timestampMs: Long
+    ) {
+        db.execSQL(
+            """
+            INSERT OR IGNORE INTO ${ExpenseDatabaseHelper.TABLE_CATEGORIES} (
+                ${ExpenseDatabaseHelper.COL_CATEGORY_NAME},
+                ${ExpenseDatabaseHelper.COL_TYPE},
+                ${ExpenseDatabaseHelper.COL_CREATED_AT}
+            ) VALUES (?, ?, ?)
+            """.trimIndent(),
+            arrayOf(name, type.name, timestampMs)
+        )
+    }
+
     override suspend fun getTransactionsPage(
         page: Int,
         pageSize: Int,
         typeFilter: TransactionType?,
-        searchQuery: String?
+        searchQuery: String?,
+        startInclusive: Instant?,
+        endExclusive: Instant?
     ): Result<TransactionPage> = withContext(ioDispatcher) {
         runCatching {
             val safePage = page.coerceAtLeast(0)
@@ -152,12 +176,23 @@ class SqliteExpenseRepository(
                 args.add(typeFilter.name)
             }
 
+            if (startInclusive != null) {
+                clauses.add("${ExpenseDatabaseHelper.COL_CREATED_AT} >= ?")
+                args.add(startInclusive.toEpochMilli().toString())
+            }
+
+            if (endExclusive != null) {
+                clauses.add("${ExpenseDatabaseHelper.COL_CREATED_AT} < ?")
+                args.add(endExclusive.toEpochMilli().toString())
+            }
+
             val trimmedSearch = searchQuery?.trim().orEmpty()
             if (trimmedSearch.isNotEmpty()) {
                 val pattern = "%${trimmedSearch.lowercase()}%"
                 clauses.add(
-                    "(LOWER(COALESCE(${ExpenseDatabaseHelper.COL_TAG_OR_SOURCE}, '')) LIKE ? OR ${ExpenseDatabaseHelper.COL_AMOUNT} LIKE ?)"
+                    "(LOWER(COALESCE(${ExpenseDatabaseHelper.COL_TAG_OR_SOURCE}, '')) LIKE ? OR LOWER(COALESCE(${ExpenseDatabaseHelper.COL_NOTE}, '')) LIKE ? OR ${ExpenseDatabaseHelper.COL_AMOUNT} LIKE ?)"
                 )
+                args.add(pattern)
                 args.add(pattern)
                 args.add(pattern)
             }
@@ -172,7 +207,6 @@ class SqliteExpenseRepository(
                 if (cursor.moveToFirst()) cursor.getInt(0) else 0
             }
 
-            // Fetch one extra row to determine hasMore cleanly
             val queryArgs = args + listOf((safePageSize + 1).toString(), offset.toString())
             val pageSql = """
                 SELECT ${ExpenseDatabaseHelper.COL_ID},
@@ -252,29 +286,6 @@ class SqliteExpenseRepository(
         }
     }
 
-    override suspend fun getAllTags(): Result<List<String>> = withContext(ioDispatcher) {
-        runCatching {
-            val tags = mutableListOf<String>()
-            val sql = """
-                SELECT ${ExpenseDatabaseHelper.COL_TAG_NAME}
-                FROM ${ExpenseDatabaseHelper.TABLE_TAGS}
-                ORDER BY ${ExpenseDatabaseHelper.COL_USAGE_COUNT} DESC,
-                         ${ExpenseDatabaseHelper.COL_LAST_USED_AT} DESC,
-                         ${ExpenseDatabaseHelper.COL_TAG_NAME} ASC
-            """.trimIndent()
-
-            dbHelper.readableDatabase.rawQuery(sql, null).use { cursor ->
-                while (cursor.moveToNext()) {
-                    val name = cursor.getString(0)?.trim()
-                    if (!name.isNullOrEmpty()) {
-                        tags.add(name)
-                    }
-                }
-            }
-            tags
-        }
-    }
-
     override suspend fun deleteTransaction(id: Long): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             dbHelper.writableDatabase.delete(
@@ -286,10 +297,345 @@ class SqliteExpenseRepository(
         }
     }
 
+    // --- Categories ---
+
+    override suspend fun getCategories(type: TransactionType?): Result<List<Category>> = withContext(ioDispatcher) {
+        runCatching {
+            val categories = mutableListOf<Category>()
+            val whereSql = if (type != null) "WHERE ${ExpenseDatabaseHelper.COL_TYPE} = ?" else ""
+            val args = if (type != null) arrayOf(type.name) else null
+            val sql = """
+                SELECT ${ExpenseDatabaseHelper.COL_ID},
+                       ${ExpenseDatabaseHelper.COL_CATEGORY_NAME},
+                       ${ExpenseDatabaseHelper.COL_TYPE}
+                FROM ${ExpenseDatabaseHelper.TABLE_CATEGORIES}
+                $whereSql
+                ORDER BY ${ExpenseDatabaseHelper.COL_CATEGORY_NAME} COLLATE NOCASE ASC
+            """.trimIndent()
+
+            dbHelper.readableDatabase.rawQuery(sql, args).use { cursor ->
+                while (cursor.moveToNext()) {
+                    categories.add(
+                        Category(
+                            id = cursor.getLong(0),
+                            name = cursor.getString(1),
+                            type = TransactionType.valueOf(cursor.getString(2))
+                        )
+                    )
+                }
+            }
+            categories
+        }
+    }
+
+    override suspend fun addCategory(name: String, type: TransactionType): Result<Category> = withContext(ioDispatcher) {
+        runCatching {
+            val clean = name.trim()
+            val db = dbHelper.writableDatabase
+            val existingSql = """
+                SELECT ${ExpenseDatabaseHelper.COL_ID}, ${ExpenseDatabaseHelper.COL_CATEGORY_NAME}
+                FROM ${ExpenseDatabaseHelper.TABLE_CATEGORIES}
+                WHERE LOWER(${ExpenseDatabaseHelper.COL_CATEGORY_NAME}) = LOWER(?)
+                  AND ${ExpenseDatabaseHelper.COL_TYPE} = ?
+            """.trimIndent()
+            db.rawQuery(existingSql, arrayOf(clean, type.name)).use { c ->
+                if (c.moveToFirst()) {
+                    error("Category \"$clean\" already exists")
+                }
+            }
+
+            val values = ContentValues().apply {
+                put(ExpenseDatabaseHelper.COL_CATEGORY_NAME, clean)
+                put(ExpenseDatabaseHelper.COL_TYPE, type.name)
+                put(ExpenseDatabaseHelper.COL_CREATED_AT, System.currentTimeMillis())
+            }
+            val id = db.insertOrThrow(ExpenseDatabaseHelper.TABLE_CATEGORIES, null, values)
+            Category(id = id, name = clean, type = type)
+        }
+    }
+
+    override suspend fun updateCategory(id: Long, newName: String): Result<Category> = withContext(ioDispatcher) {
+        runCatching {
+            val clean = newName.trim()
+            val db = dbHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                var oldName: String? = null
+                var type: TransactionType? = null
+                db.rawQuery(
+                    """
+                    SELECT ${ExpenseDatabaseHelper.COL_CATEGORY_NAME}, ${ExpenseDatabaseHelper.COL_TYPE}
+                    FROM ${ExpenseDatabaseHelper.TABLE_CATEGORIES}
+                    WHERE ${ExpenseDatabaseHelper.COL_ID} = ?
+                    """.trimIndent(),
+                    arrayOf(id.toString())
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        oldName = c.getString(0)
+                        type = TransactionType.valueOf(c.getString(1))
+                    }
+                }
+                val resolvedOldName = oldName ?: error("Category not found")
+                val resolvedType = type ?: error("Category not found")
+
+                // Prevent collision with a different category of same type
+                db.rawQuery(
+                    """
+                    SELECT ${ExpenseDatabaseHelper.COL_ID}
+                    FROM ${ExpenseDatabaseHelper.TABLE_CATEGORIES}
+                    WHERE LOWER(${ExpenseDatabaseHelper.COL_CATEGORY_NAME}) = LOWER(?)
+                      AND ${ExpenseDatabaseHelper.COL_TYPE} = ?
+                      AND ${ExpenseDatabaseHelper.COL_ID} != ?
+                    """.trimIndent(),
+                    arrayOf(clean, resolvedType.name, id.toString())
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        error("Category \"$clean\" already exists")
+                    }
+                }
+
+                val values = ContentValues().apply {
+                    put(ExpenseDatabaseHelper.COL_CATEGORY_NAME, clean)
+                }
+                db.update(
+                    ExpenseDatabaseHelper.TABLE_CATEGORIES,
+                    values,
+                    "${ExpenseDatabaseHelper.COL_ID} = ?",
+                    arrayOf(id.toString())
+                )
+
+                // Keep existing transactions and budgets aligned when a category is renamed
+                db.execSQL(
+                    """
+                    UPDATE ${ExpenseDatabaseHelper.TABLE_TRANSACTIONS}
+                    SET ${ExpenseDatabaseHelper.COL_TAG_OR_SOURCE} = ?
+                    WHERE ${ExpenseDatabaseHelper.COL_TYPE} = ?
+                      AND LOWER(COALESCE(${ExpenseDatabaseHelper.COL_TAG_OR_SOURCE}, '')) = LOWER(?)
+                    """.trimIndent(),
+                    arrayOf(clean, resolvedType.name, resolvedOldName)
+                )
+                if (resolvedType == TransactionType.EXPENSE) {
+                    val oldBudgetKey = BudgetAlertEvaluator.budgetKey(resolvedOldName)
+                    val newBudgetKey = BudgetAlertEvaluator.budgetKey(clean)
+                    db.execSQL(
+                        """
+                        UPDATE ${ExpenseDatabaseHelper.TABLE_BUDGETS}
+                        SET ${ExpenseDatabaseHelper.COL_BUDGET_KEY} = ?,
+                            ${ExpenseDatabaseHelper.COL_CATEGORY_NAME} = ?
+                        WHERE ${ExpenseDatabaseHelper.COL_BUDGET_KEY} = ?
+                        """.trimIndent(),
+                        arrayOf(newBudgetKey, clean, oldBudgetKey)
+                    )
+                }
+
+                db.setTransactionSuccessful()
+                Category(id = id, name = clean, type = resolvedType)
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    override suspend fun deleteCategory(id: Long): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val db = dbHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                var catName: String? = null
+                var catType: TransactionType? = null
+                db.rawQuery(
+                    """
+                    SELECT ${ExpenseDatabaseHelper.COL_CATEGORY_NAME}, ${ExpenseDatabaseHelper.COL_TYPE}
+                    FROM ${ExpenseDatabaseHelper.TABLE_CATEGORIES}
+                    WHERE ${ExpenseDatabaseHelper.COL_ID} = ?
+                    """.trimIndent(),
+                    arrayOf(id.toString())
+                ).use { c ->
+                    if (c.moveToFirst()) {
+                        catName = c.getString(0)
+                        catType = TransactionType.valueOf(c.getString(1))
+                    }
+                }
+
+                db.delete(
+                    ExpenseDatabaseHelper.TABLE_CATEGORIES,
+                    "${ExpenseDatabaseHelper.COL_ID} = ?",
+                    arrayOf(id.toString())
+                )
+
+                if (catName != null && catType == TransactionType.EXPENSE) {
+                    val budgetKey = BudgetAlertEvaluator.budgetKey(catName)
+                    db.delete(
+                        ExpenseDatabaseHelper.TABLE_BUDGETS,
+                        "${ExpenseDatabaseHelper.COL_BUDGET_KEY} = ?",
+                        arrayOf(budgetKey)
+                    )
+                }
+
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            Unit
+        }
+    }
+
+    // --- Budgets & Alerts ---
+
+    override suspend fun getBudgets(): Result<List<Budget>> = withContext(ioDispatcher) {
+        runCatching {
+            val budgets = mutableListOf<Budget>()
+            val sql = """
+                SELECT ${ExpenseDatabaseHelper.COL_ID},
+                       ${ExpenseDatabaseHelper.COL_CATEGORY_NAME},
+                       ${ExpenseDatabaseHelper.COL_MONTHLY_LIMIT}
+                FROM ${ExpenseDatabaseHelper.TABLE_BUDGETS}
+                ORDER BY (${ExpenseDatabaseHelper.COL_CATEGORY_NAME} IS NOT NULL) ASC,
+                         ${ExpenseDatabaseHelper.COL_CATEGORY_NAME} COLLATE NOCASE ASC
+            """.trimIndent()
+            dbHelper.readableDatabase.rawQuery(sql, null).use { c ->
+                while (c.moveToNext()) {
+                    budgets.add(
+                        Budget(
+                            id = c.getLong(0),
+                            categoryName = if (c.isNull(1)) null else c.getString(1),
+                            monthlyLimit = c.getString(2).toBigDecimalOrNull() ?: BigDecimal.ZERO
+                        )
+                    )
+                }
+            }
+            budgets
+        }
+    }
+
+    override suspend fun upsertBudget(
+        categoryName: String?,
+        monthlyLimit: BigDecimal
+    ): Result<Budget> = withContext(ioDispatcher) {
+        runCatching {
+            val cleanCategory = categoryName?.trim()?.takeIf { it.isNotEmpty() }
+            val key = BudgetAlertEvaluator.budgetKey(cleanCategory)
+            val now = System.currentTimeMillis()
+            val db = dbHelper.writableDatabase
+
+            db.execSQL(
+                """
+                INSERT INTO ${ExpenseDatabaseHelper.TABLE_BUDGETS} (
+                    ${ExpenseDatabaseHelper.COL_BUDGET_KEY},
+                    ${ExpenseDatabaseHelper.COL_CATEGORY_NAME},
+                    ${ExpenseDatabaseHelper.COL_MONTHLY_LIMIT},
+                    ${ExpenseDatabaseHelper.COL_UPDATED_AT}
+                ) VALUES (?, ?, ?, ?)
+                ON CONFLICT(${ExpenseDatabaseHelper.COL_BUDGET_KEY}) DO UPDATE SET
+                    ${ExpenseDatabaseHelper.COL_CATEGORY_NAME} = excluded.${ExpenseDatabaseHelper.COL_CATEGORY_NAME},
+                    ${ExpenseDatabaseHelper.COL_MONTHLY_LIMIT} = excluded.${ExpenseDatabaseHelper.COL_MONTHLY_LIMIT},
+                    ${ExpenseDatabaseHelper.COL_UPDATED_AT} = excluded.${ExpenseDatabaseHelper.COL_UPDATED_AT}
+                """.trimIndent(),
+                arrayOf(key, cleanCategory, monthlyLimit.toPlainString(), now)
+            )
+
+            // Clear previously sent alert markers for this budget key when limit changes so new thresholds trigger cleanly
+            db.delete(
+                ExpenseDatabaseHelper.TABLE_BUDGET_ALERTS,
+                "${ExpenseDatabaseHelper.COL_ALERT_KEY} LIKE ?",
+                arrayOf("$key:%")
+            )
+
+            db.rawQuery(
+                """
+                SELECT ${ExpenseDatabaseHelper.COL_ID}
+                FROM ${ExpenseDatabaseHelper.TABLE_BUDGETS}
+                WHERE ${ExpenseDatabaseHelper.COL_BUDGET_KEY} = ?
+                """.trimIndent(),
+                arrayOf(key)
+            ).use { c ->
+                val id = if (c.moveToFirst()) c.getLong(0) else 0L
+                Budget(id = id, categoryName = cleanCategory, monthlyLimit = monthlyLimit)
+            }
+        }
+    }
+
+    override suspend fun deleteBudget(id: Long): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val db = dbHelper.writableDatabase
+            var key: String? = null
+            db.rawQuery(
+                "SELECT ${ExpenseDatabaseHelper.COL_BUDGET_KEY} FROM ${ExpenseDatabaseHelper.TABLE_BUDGETS} WHERE ${ExpenseDatabaseHelper.COL_ID} = ?",
+                arrayOf(id.toString())
+            ).use { c ->
+                if (c.moveToFirst()) key = c.getString(0)
+            }
+            db.delete(
+                ExpenseDatabaseHelper.TABLE_BUDGETS,
+                "${ExpenseDatabaseHelper.COL_ID} = ?",
+                arrayOf(id.toString())
+            )
+            key?.let {
+                db.delete(
+                    ExpenseDatabaseHelper.TABLE_BUDGET_ALERTS,
+                    "${ExpenseDatabaseHelper.COL_ALERT_KEY} LIKE ?",
+                    arrayOf("$it:%")
+                )
+            }
+            Unit
+        }
+    }
+
+    override suspend fun getNotifiedThresholds(monthKey: String): Result<Set<String>> = withContext(ioDispatcher) {
+        runCatching {
+            val keys = HashSet<String>()
+            dbHelper.readableDatabase.rawQuery(
+                """
+                SELECT ${ExpenseDatabaseHelper.COL_ALERT_KEY}
+                FROM ${ExpenseDatabaseHelper.TABLE_BUDGET_ALERTS}
+                WHERE ${ExpenseDatabaseHelper.COL_MONTH_KEY} = ?
+                """.trimIndent(),
+                arrayOf(monthKey)
+            ).use { c ->
+                while (c.moveToNext()) {
+                    keys.add(c.getString(0))
+                }
+            }
+            keys
+        }
+    }
+
+    override suspend fun markThresholdsNotified(
+        monthKey: String,
+        keys: List<String>
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            if (keys.isEmpty()) return@runCatching
+            val now = System.currentTimeMillis()
+            val db = dbHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                for (alertKey in keys) {
+                    db.execSQL(
+                        """
+                        INSERT OR IGNORE INTO ${ExpenseDatabaseHelper.TABLE_BUDGET_ALERTS} (
+                            ${ExpenseDatabaseHelper.COL_MONTH_KEY},
+                            ${ExpenseDatabaseHelper.COL_ALERT_KEY},
+                            ${ExpenseDatabaseHelper.COL_CREATED_AT}
+                        ) VALUES (?, ?, ?)
+                        """.trimIndent(),
+                        arrayOf(monthKey, alertKey, now)
+                    )
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    // --- User Settings ---
+
     override suspend fun getUserSettings(): Result<UserSettings> = withContext(ioDispatcher) {
         runCatching {
             val sql = """
                 SELECT ${ExpenseDatabaseHelper.COL_USER_NAME},
+                       ${ExpenseDatabaseHelper.COL_PHONE_NUMBER},
                        ${ExpenseDatabaseHelper.COL_CURRENCY_SYMBOL}
                 FROM ${ExpenseDatabaseHelper.TABLE_USER_SETTINGS}
                 WHERE ${ExpenseDatabaseHelper.COL_ID} = 1
@@ -299,7 +645,8 @@ class SqliteExpenseRepository(
                 if (cursor.moveToFirst()) {
                     UserSettings(
                         userName = cursor.getString(0).orEmpty(),
-                        currencySymbol = cursor.getString(1).orEmpty().ifBlank { "₹" }
+                        phoneNumber = cursor.getString(1).orEmpty(),
+                        currencySymbol = cursor.getString(2).orEmpty().ifBlank { "₹" }
                     )
                 } else {
                     UserSettings()
@@ -312,11 +659,13 @@ class SqliteExpenseRepository(
         runCatching {
             val sanitized = settings.copy(
                 userName = settings.userName.trim(),
+                phoneNumber = settings.phoneNumber.trim(),
                 currencySymbol = settings.currencySymbol.trim().ifBlank { "₹" }
             )
             val values = ContentValues().apply {
                 put(ExpenseDatabaseHelper.COL_ID, 1)
                 put(ExpenseDatabaseHelper.COL_USER_NAME, sanitized.userName)
+                put(ExpenseDatabaseHelper.COL_PHONE_NUMBER, sanitized.phoneNumber)
                 put(ExpenseDatabaseHelper.COL_CURRENCY_SYMBOL, sanitized.currencySymbol)
                 put(ExpenseDatabaseHelper.COL_UPDATED_AT, System.currentTimeMillis())
             }
