@@ -50,4 +50,16 @@ class InputValidatorTest {
         assertTrue(valid is ValidationResult.Valid)
         assertEquals("Salary", (valid as ValidationResult.Valid).value)
     }
+
+    @Test
+    fun `validatePhoneNumber and validateCategoryName enforce constraints`() {
+        assertTrue(InputValidator.validatePhoneNumber("") is ValidationResult.Valid)
+        assertTrue(InputValidator.validatePhoneNumber("+91 98765-43210") is ValidationResult.Valid)
+        assertTrue(InputValidator.validatePhoneNumber("abc123") is ValidationResult.Invalid)
+
+        assertTrue(InputValidator.validateCategoryName("  ") is ValidationResult.Invalid)
+        val cat = InputValidator.validateCategoryName("  Groceries ")
+        assertTrue(cat is ValidationResult.Valid)
+        assertEquals("Groceries", (cat as ValidationResult.Valid).value)
+    }
 }

@@ -15,6 +15,14 @@ enum class StatsPeriod(val label: String) {
     YEARLY("Yearly")
 }
 
+enum class DateFilterPreset(val label: String) {
+    ALL("All Dates"),
+    TODAY("Today"),
+    THIS_WEEK("This Week"),
+    THIS_MONTH("This Month"),
+    CUSTOM("Custom")
+}
+
 data class PeriodRange(
     val period: StatsPeriod,
     val offset: Int,
@@ -25,8 +33,8 @@ data class PeriodRange(
 
 /**
  * Represents a single financial entry stored in the local database file.
- * For EXPENSE, [tagOrSource] is an optional spending tag (null/blank means untagged).
- * For INCOME, [tagOrSource] is the income source (e.g. "Salary", "Freelance").
+ * For EXPENSE, [tagOrSource] is an optional spending tag/category (null/blank means untagged).
+ * For INCOME, [tagOrSource] is the income source/category (e.g. "Salary", "Freelance").
  */
 data class Transaction(
     val id: Long = 0L,
@@ -44,6 +52,57 @@ data class TransactionPage(
     val hasMore: Boolean,
     val totalCount: Int
 )
+
+data class Category(
+    val id: Long = 0L,
+    val name: String,
+    val type: TransactionType
+)
+
+/**
+ * Monthly budget limit. When [categoryName] is null, represents the overall monthly budget.
+ */
+data class Budget(
+    val id: Long = 0L,
+    val categoryName: String? = null,
+    val monthlyLimit: BigDecimal
+) {
+    val isOverall: Boolean get() = categoryName == null
+}
+
+data class BudgetProgress(
+    val budget: Budget,
+    val spentAmount: BigDecimal,
+    val percentageUsed: Float
+)
+
+data class BudgetAlert(
+    val key: String,
+    val categoryName: String?,
+    val thresholdPercent: Int,
+    val spentAmount: BigDecimal,
+    val limitAmount: BigDecimal,
+    val isOverall: Boolean,
+    val isExceeded: Boolean
+) {
+    val title: String
+        get() = if (isOverall) {
+            if (isExceeded) "Monthly Budget Crossed" else "Monthly Budget ($thresholdPercent%)"
+        } else {
+            val label = categoryName.orEmpty()
+            if (isExceeded) "$label Budget Crossed" else "$label Budget ($thresholdPercent%)"
+        }
+
+    fun formatMessage(currencySymbol: String): String {
+        val spentStr = "$currencySymbol${spentAmount.toPlainString()}"
+        val limitStr = "$currencySymbol${limitAmount.toPlainString()}"
+        return if (isExceeded) {
+            "Spent $spentStr, crossing your $limitStr monthly limit."
+        } else {
+            "Reached $thresholdPercent% of your monthly limit ($spentStr / $limitStr)."
+        }
+    }
+}
 
 data class TagAnalytics(
     val label: String,
@@ -66,6 +125,7 @@ data class AnalyticsSummary(
 
 data class UserSettings(
     val userName: String = "",
+    val phoneNumber: String = "",
     val currencySymbol: String = "₹"
 )
 

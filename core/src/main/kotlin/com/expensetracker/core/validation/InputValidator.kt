@@ -12,7 +12,9 @@ object InputValidator {
 
     private const val MAX_TAG_LENGTH = 100
     private const val MAX_NOTE_LENGTH = 255
+    private const val MAX_PHONE_LENGTH = 25
     private val MAX_AMOUNT = BigDecimal("999999999.99")
+    private val PHONE_PATTERN = Regex("^[+0-9()\\-\\s]*$")
 
     fun validateAmount(rawInput: String): ValidationResult<BigDecimal> {
         val cleaned = rawInput.trim().replace(",", "")
@@ -57,6 +59,31 @@ object InputValidator {
         }
         if (trimmed.length > MAX_TAG_LENGTH) {
             return ValidationResult.Invalid("Source must be at most $MAX_TAG_LENGTH characters")
+        }
+        return ValidationResult.Valid(trimmed)
+    }
+
+    fun validateCategoryName(rawName: String): ValidationResult<String> {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) {
+            return ValidationResult.Invalid("Category name cannot be empty")
+        }
+        if (trimmed.length > MAX_TAG_LENGTH) {
+            return ValidationResult.Invalid("Category must be at most $MAX_TAG_LENGTH characters")
+        }
+        return ValidationResult.Valid(trimmed)
+    }
+
+    fun validatePhoneNumber(rawPhone: String): ValidationResult<String> {
+        val trimmed = rawPhone.trim()
+        if (trimmed.isEmpty()) {
+            return ValidationResult.Valid("")
+        }
+        if (trimmed.length > MAX_PHONE_LENGTH) {
+            return ValidationResult.Invalid("Phone number is too long")
+        }
+        if (!PHONE_PATTERN.matches(trimmed)) {
+            return ValidationResult.Invalid("Enter a valid phone number")
         }
         return ValidationResult.Valid(trimmed)
     }

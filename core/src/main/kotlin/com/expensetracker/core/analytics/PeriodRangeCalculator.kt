@@ -1,8 +1,10 @@
 package com.expensetracker.core.analytics
 
+import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.PeriodRange
 import com.expensetracker.core.model.StatsPeriod
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
@@ -14,6 +16,11 @@ object PeriodRangeCalculator {
     private val DAY_FORMAT = DateTimeFormatter.ofPattern("MMM d, yyyy")
     private val WEEK_BOUND_FORMAT = DateTimeFormatter.ofPattern("MMM d")
     private val MONTH_FORMAT = DateTimeFormatter.ofPattern("MMMM yyyy")
+    private val MONTH_KEY_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM")
+
+    fun currentMonthKey(
+        referenceDate: LocalDate = LocalDate.now()
+    ): String = MONTH_KEY_FORMAT.format(YearMonth.from(referenceDate))
 
     fun computeRange(
         period: StatsPeriod,
@@ -60,6 +67,38 @@ object PeriodRangeCalculator {
                 val start = startDay.atStartOfDay(zoneId).toInstant()
                 val end = startDay.plusYears(1).atStartOfDay(zoneId).toInstant()
                 PeriodRange(period, safeOffset.toInt(), start, end, targetYear.toString())
+            }
+        }
+    }
+
+    /**
+     * Computes [startInclusive, endExclusive) for History date filters. Returns null bounds for [DateFilterPreset.ALL].
+     */
+    fun computeDateFilterBounds(
+        preset: DateFilterPreset,
+        customStartDate: LocalDate? = null,
+        customEndDate: LocalDate? = null,
+        referenceDate: LocalDate = LocalDate.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Pair<Instant?, Instant?> {
+        return when (preset) {
+            DateFilterPreset.ALL -> null to null
+            DateFilterPreset.TODAY -> {
+                val range = computeRange(StatsPeriod.DAILY, 0, referenceDate, zoneId)
+                range.startInclusive to range.endExclusive
+            }
+            DateFilterPreset.THIS_WEEK -> {
+                val range = computeRange(StatsPeriod.WEEKLY, 0, referenceDate, zoneId)
+                range.startInclusive to range.endExclusive
+            }
+            DateFilterPreset.THIS_MONTH -> {
+                val range = computeRange(StatsPeriod.MONTHLY, 0, referenceDate, zoneId)
+                range.startInclusive to range.endExclusive
+            }
+            DateFilterPreset.CUSTOM -> {
+                val start = customStartDate?.atStartOfDay(zoneId)?.toInstant()
+                val end = customEndDate?.plusDays(1)?.atStartOfDay(zoneId)?.toInstant()
+                start to end
             }
         }
     }

@@ -1,8 +1,10 @@
 package com.expensetracker.core
 
 import com.expensetracker.core.analytics.PeriodRangeCalculator
+import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.StatsPeriod
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.time.LocalDate
@@ -48,5 +50,22 @@ class PeriodRangeCalculatorTest {
         assertEquals(LocalDate.of(2026, 1, 1).atStartOfDay().toInstant(utc), year.startInclusive)
         assertEquals(LocalDate.of(2027, 1, 1).atStartOfDay().toInstant(utc), year.endExclusive)
         assertEquals("2026", year.displayLabel)
+    }
+
+    @Test
+    fun `history date filter bounds handle presets and custom range`() {
+        val (allStart, allEnd) = PeriodRangeCalculator.computeDateFilterBounds(DateFilterPreset.ALL, null, null, refDate, utc)
+        assertNull(allStart)
+        assertNull(allEnd)
+
+        val (customStart, customEnd) = PeriodRangeCalculator.computeDateFilterBounds(
+            DateFilterPreset.CUSTOM,
+            LocalDate.of(2026, 12, 1),
+            LocalDate.of(2026, 12, 2),
+            refDate,
+            utc
+        )
+        assertEquals(LocalDate.of(2026, 12, 1).atStartOfDay().toInstant(utc), customStart)
+        assertEquals(LocalDate.of(2026, 12, 3).atStartOfDay().toInstant(utc), customEnd)
     }
 }
