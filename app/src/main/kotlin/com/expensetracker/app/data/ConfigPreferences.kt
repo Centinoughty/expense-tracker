@@ -18,7 +18,8 @@ class ConfigPreferences(context: Context) : LocalConfigStore {
         return UserSettings(
             userName = prefs.getString(KEY_USER_NAME, "").orEmpty(),
             phoneNumber = prefs.getString(KEY_PHONE_NUMBER, "").orEmpty(),
-            currencySymbol = prefs.getString(KEY_CURRENCY_SYMBOL, "₹") ?: "₹"
+            currencySymbol = prefs.getString(KEY_CURRENCY_SYMBOL, "₹") ?: "₹",
+            profileImagePath = prefs.getString(KEY_PROFILE_IMAGE_PATH, "").orEmpty()
         )
     }
 
@@ -27,6 +28,7 @@ class ConfigPreferences(context: Context) : LocalConfigStore {
             .putString(KEY_USER_NAME, settings.userName)
             .putString(KEY_PHONE_NUMBER, settings.phoneNumber)
             .putString(KEY_CURRENCY_SYMBOL, settings.currencySymbol)
+            .putString(KEY_PROFILE_IMAGE_PATH, settings.profileImagePath)
             .apply()
     }
 
@@ -35,5 +37,6 @@ class ConfigPreferences(context: Context) : LocalConfigStore {
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_PHONE_NUMBER = "phone_number"
         private const val KEY_CURRENCY_SYMBOL = "currency_symbol"
+        private const val KEY_PROFILE_IMAGE_PATH = "profile_image_path"
     }
 }

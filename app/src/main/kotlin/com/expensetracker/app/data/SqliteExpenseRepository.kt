@@ -636,7 +636,8 @@ class SqliteExpenseRepository(
             val sql = """
                 SELECT ${ExpenseDatabaseHelper.COL_USER_NAME},
                        ${ExpenseDatabaseHelper.COL_PHONE_NUMBER},
-                       ${ExpenseDatabaseHelper.COL_CURRENCY_SYMBOL}
+                       ${ExpenseDatabaseHelper.COL_CURRENCY_SYMBOL},
+                       ${ExpenseDatabaseHelper.COL_PROFILE_IMAGE_PATH}
                 FROM ${ExpenseDatabaseHelper.TABLE_USER_SETTINGS}
                 WHERE ${ExpenseDatabaseHelper.COL_ID} = 1
             """.trimIndent()
@@ -646,7 +647,8 @@ class SqliteExpenseRepository(
                     UserSettings(
                         userName = cursor.getString(0).orEmpty(),
                         phoneNumber = cursor.getString(1).orEmpty(),
-                        currencySymbol = cursor.getString(2).orEmpty().ifBlank { "₹" }
+                        currencySymbol = cursor.getString(2).orEmpty().ifBlank { "₹" },
+                        profileImagePath = cursor.getString(3).orEmpty()
                     )
                 } else {
                     UserSettings()
@@ -660,13 +662,15 @@ class SqliteExpenseRepository(
             val sanitized = settings.copy(
                 userName = settings.userName.trim(),
                 phoneNumber = settings.phoneNumber.trim(),
-                currencySymbol = settings.currencySymbol.trim().ifBlank { "₹" }
+                currencySymbol = settings.currencySymbol.trim().ifBlank { "₹" },
+                profileImagePath = settings.profileImagePath.trim()
             )
             val values = ContentValues().apply {
                 put(ExpenseDatabaseHelper.COL_ID, 1)
                 put(ExpenseDatabaseHelper.COL_USER_NAME, sanitized.userName)
                 put(ExpenseDatabaseHelper.COL_PHONE_NUMBER, sanitized.phoneNumber)
                 put(ExpenseDatabaseHelper.COL_CURRENCY_SYMBOL, sanitized.currencySymbol)
+                put(ExpenseDatabaseHelper.COL_PROFILE_IMAGE_PATH, sanitized.profileImagePath)
                 put(ExpenseDatabaseHelper.COL_UPDATED_AT, System.currentTimeMillis())
             }
             dbHelper.writableDatabase.insertWithOnConflict(

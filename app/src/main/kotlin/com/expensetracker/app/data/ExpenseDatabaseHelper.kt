@@ -50,6 +50,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 $COL_USER_NAME TEXT NOT NULL DEFAULT '',
                 $COL_PHONE_NUMBER TEXT NOT NULL DEFAULT '',
                 $COL_CURRENCY_SYMBOL TEXT NOT NULL DEFAULT '₹',
+                $COL_PROFILE_IMAGE_PATH TEXT NOT NULL DEFAULT '',
                 $COL_UPDATED_AT INTEGER NOT NULL
             )
             """.trimIndent()
@@ -57,8 +58,8 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.execSQL(
             """
             INSERT OR IGNORE INTO $TABLE_USER_SETTINGS (
-                $COL_ID, $COL_USER_NAME, $COL_PHONE_NUMBER, $COL_CURRENCY_SYMBOL, $COL_UPDATED_AT
-            ) VALUES (1, '', '', '₹', 0)
+                $COL_ID, $COL_USER_NAME, $COL_PHONE_NUMBER, $COL_CURRENCY_SYMBOL, $COL_PROFILE_IMAGE_PATH, $COL_UPDATED_AT
+            ) VALUES (1, '', '', '₹', '', 0)
             """.trimIndent()
         )
     }
@@ -81,24 +82,12 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 3) {
             createCategoriesTable(db)
             createBudgetsTables(db)
-
-            // Ensure phone_number column exists on user_settings
-            val hasPhoneColumn = db.rawQuery("PRAGMA table_info($TABLE_USER_SETTINGS)", null).use { c ->
-                var found = false
-                val nameIdx = c.getColumnIndex("name")
-                while (c.moveToNext()) {
-                    if (nameIdx >= 0 && c.getString(nameIdx) == COL_PHONE_NUMBER) {
-                        found = true
-                        break
-                    }
-                }
-                found
-            }
-            if (!hasPhoneColumn) {
-                db.execSQL(
-                    "ALTER TABLE $TABLE_USER_SETTINGS ADD COLUMN $COL_PHONE_NUMBER TEXT NOT NULL DEFAULT ''"
-                )
-            }
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_USER_SETTINGS,
+                columnName = COL_PHONE_NUMBER,
+                columnDefinition = "TEXT NOT NULL DEFAULT ''"
+            )
 
             // Migrate existing expense tags and income sources into separate categories
             db.execSQL(
@@ -119,6 +108,36 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 GROUP BY $COL_TYPE, LOWER(TRIM($COL_TAG_OR_SOURCE))
                 """.trimIndent()
             )
+        }
+        if (oldVersion < 4) {
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_USER_SETTINGS,
+                columnName = COL_PROFILE_IMAGE_PATH,
+                columnDefinition = "TEXT NOT NULL DEFAULT ''"
+            )
+        }
+    }
+
+    private fun ensureColumnExists(
+        db: SQLiteDatabase,
+        tableName: String,
+        columnName: String,
+        columnDefinition: String
+    ) {
+        val exists = db.rawQuery("PRAGMA table_info($tableName)", null).use { cursor ->
+            val nameIdx = cursor.getColumnIndex("name")
+            var found = false
+            while (cursor.moveToNext()) {
+                if (nameIdx >= 0 && cursor.getString(nameIdx) == columnName) {
+                    found = true
+                    break
+                }
+            }
+            found
+        }
+        if (!exists) {
+            db.execSQL("ALTER TABLE $tableName ADD COLUMN $columnName $columnDefinition")
         }
     }
 
@@ -182,7 +201,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DATABASE_NAME = "expense_tracker.db"
-        const val DATABASE_VERSION = 3
+        const val DATABASE_VERSION = 4
 
         const val TABLE_TRANSACTIONS = "transactions"
         const val COL_ID = "id"
@@ -212,6 +231,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val COL_USER_NAME = "user_name"
         const val COL_PHONE_NUMBER = "phone_number"
         const val COL_CURRENCY_SYMBOL = "currency_symbol"
+        const val COL_PROFILE_IMAGE_PATH = "profile_image_path"
         const val COL_UPDATED_AT = "updated_at"
     }
 }

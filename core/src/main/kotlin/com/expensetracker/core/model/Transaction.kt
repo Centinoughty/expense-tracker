@@ -126,7 +126,8 @@ data class AnalyticsSummary(
 data class UserSettings(
     val userName: String = "",
     val phoneNumber: String = "",
-    val currencySymbol: String = "₹"
+    val currencySymbol: String = "₹",
+    val profileImagePath: String = ""
 )
 
 data class LocalDatabaseInfo(

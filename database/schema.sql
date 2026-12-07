@@ -52,8 +52,9 @@ CREATE TABLE IF NOT EXISTS user_settings (
     user_name TEXT NOT NULL DEFAULT '',
     phone_number TEXT NOT NULL DEFAULT '',
     currency_symbol TEXT NOT NULL DEFAULT '₹',
+    profile_image_path TEXT NOT NULL DEFAULT '',
     updated_at INTEGER NOT NULL
 );
 
-INSERT OR IGNORE INTO user_settings (id, user_name, phone_number, currency_symbol, updated_at)
-VALUES (1, '', '', '₹', 0);
+INSERT OR IGNORE INTO user_settings (id, user_name, phone_number, currency_symbol, profile_image_path, updated_at)
+VALUES (1, '', '', '₹', '', 0);
