@@ -16,33 +16,12 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
 ) {
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE IF NOT EXISTS $TABLE_TRANSACTIONS (
-                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
-                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME')),
-                $COL_AMOUNT TEXT NOT NULL,
-                $COL_TAG_OR_SOURCE TEXT NULL,
-                $COL_NOTE TEXT NULL,
-                $COL_CREATED_AT INTEGER NOT NULL
-            )
-            """.trimIndent()
-        )
-        db.execSQL(
-            """
-            CREATE INDEX IF NOT EXISTS idx_transactions_created_at
-            ON $TABLE_TRANSACTIONS ($COL_CREATED_AT DESC)
-            """.trimIndent()
-        )
-        db.execSQL(
-            """
-            CREATE INDEX IF NOT EXISTS idx_transactions_type_tag
-            ON $TABLE_TRANSACTIONS ($COL_TYPE, $COL_TAG_OR_SOURCE)
-            """.trimIndent()
-        )
+        createAccountsTable(db)
+        createTransactionsTable(db)
         createTagsTable(db)
         createCategoriesTable(db)
         createBudgetsTables(db)
+        createRecurringTransactionsTable(db)
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS $TABLE_USER_SETTINGS (
@@ -60,6 +39,69 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
             INSERT OR IGNORE INTO $TABLE_USER_SETTINGS (
                 $COL_ID, $COL_USER_NAME, $COL_PHONE_NUMBER, $COL_CURRENCY_SYMBOL, $COL_PROFILE_IMAGE_PATH, $COL_UPDATED_AT
             ) VALUES (1, '', '', '₹', '', 0)
+            """.trimIndent()
+        )
+    }
+
+    private fun createAccountsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_ACCOUNTS (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_SERIAL_NUMBER INTEGER NOT NULL UNIQUE,
+                $COL_NAME TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                $COL_SHORT_NAME TEXT NOT NULL,
+                $COL_IS_DEFAULT INTEGER NOT NULL DEFAULT 0,
+                $COL_CREATED_AT INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            INSERT OR IGNORE INTO $TABLE_ACCOUNTS (
+                $COL_ID, $COL_SERIAL_NUMBER, $COL_NAME, $COL_SHORT_NAME, $COL_IS_DEFAULT, $COL_CREATED_AT
+            ) VALUES (1, 1, 'Main', 'MN', 1, 0)
+            """.trimIndent()
+        )
+    }
+
+    private fun createTransactionsTable(db: SQLiteDatabase, tableName: String = TABLE_TRANSACTIONS) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $tableName (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME', 'TRANSFER')),
+                $COL_AMOUNT TEXT NOT NULL,
+                $COL_TAG_OR_SOURCE TEXT NULL,
+                $COL_NOTE TEXT NULL,
+                $COL_ACCOUNT_ID INTEGER NOT NULL DEFAULT 1,
+                $COL_TARGET_ACCOUNT_ID INTEGER NULL,
+                $COL_CREATED_AT INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        if (tableName == TABLE_TRANSACTIONS) {
+            createTransactionIndexes(db)
+        }
+    }
+
+    private fun createTransactionIndexes(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_transactions_created_at
+            ON $TABLE_TRANSACTIONS ($COL_CREATED_AT DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_transactions_type_tag
+            ON $TABLE_TRANSACTIONS ($COL_TYPE, $COL_TAG_OR_SOURCE)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_transactions_account
+            ON $TABLE_TRANSACTIONS ($COL_ACCOUNT_ID, $COL_TARGET_ACCOUNT_ID)
             """.trimIndent()
         )
     }
@@ -116,6 +158,35 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 columnName = COL_PROFILE_IMAGE_PATH,
                 columnDefinition = "TEXT NOT NULL DEFAULT ''"
             )
+        }
+        if (oldVersion < 5) {
+            createRecurringTransactionsTable(db)
+        }
+        if (oldVersion < 6) {
+            createAccountsTable(db)
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_RECURRING_TRANSACTIONS,
+                columnName = COL_ACCOUNT_ID,
+                columnDefinition = "INTEGER NOT NULL DEFAULT 1"
+            )
+            // Recreate transactions table to expand CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER'))
+            // and add account_id / target_account_id cleanly.
+            val migrationTable = "${TABLE_TRANSACTIONS}_v6"
+            db.execSQL("DROP TABLE IF EXISTS $migrationTable")
+            createTransactionsTable(db, migrationTable)
+            db.execSQL(
+                """
+                INSERT INTO $migrationTable (
+                    $COL_ID, $COL_TYPE, $COL_AMOUNT, $COL_TAG_OR_SOURCE, $COL_NOTE, $COL_ACCOUNT_ID, $COL_TARGET_ACCOUNT_ID, $COL_CREATED_AT
+                )
+                SELECT $COL_ID, $COL_TYPE, $COL_AMOUNT, $COL_TAG_OR_SOURCE, $COL_NOTE, 1, NULL, $COL_CREATED_AT
+                FROM $TABLE_TRANSACTIONS
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE $TABLE_TRANSACTIONS")
+            db.execSQL("ALTER TABLE $migrationTable RENAME TO $TABLE_TRANSACTIONS")
+            createTransactionIndexes(db)
         }
     }
 
@@ -199,9 +270,35 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
     }
 
+    private fun createRecurringTransactionsTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_RECURRING_TRANSACTIONS (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_TITLE TEXT NOT NULL,
+                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME')),
+                $COL_AMOUNT TEXT NOT NULL,
+                $COL_INTERVAL_UNIT TEXT NOT NULL CHECK($COL_INTERVAL_UNIT IN ('DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY')),
+                $COL_INTERVAL_COUNT INTEGER NOT NULL DEFAULT 1,
+                $COL_NEXT_DUE_DATE TEXT NOT NULL,
+                $COL_LAST_REMINDED_DATE TEXT NULL,
+                $COL_ACCOUNT_ID INTEGER NOT NULL DEFAULT 1,
+                $COL_IS_ACTIVE INTEGER NOT NULL DEFAULT 1,
+                $COL_CREATED_AT INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
     companion object {
         const val DATABASE_NAME = "expense_tracker.db"
-        const val DATABASE_VERSION = 4
+        const val DATABASE_VERSION = 6
+
+        const val TABLE_ACCOUNTS = "accounts"
+        const val COL_SERIAL_NUMBER = "serial_number"
+        const val COL_NAME = "name"
+        const val COL_SHORT_NAME = "short_name"
+        const val COL_IS_DEFAULT = "is_default"
 
         const val TABLE_TRANSACTIONS = "transactions"
         const val COL_ID = "id"
@@ -209,6 +306,8 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val COL_AMOUNT = "amount"
         const val COL_TAG_OR_SOURCE = "tag_or_source"
         const val COL_NOTE = "note"
+        const val COL_ACCOUNT_ID = "account_id"
+        const val COL_TARGET_ACCOUNT_ID = "target_account_id"
         const val COL_CREATED_AT = "created_at"
 
         const val TABLE_TAGS = "tags"
@@ -233,5 +332,13 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val COL_CURRENCY_SYMBOL = "currency_symbol"
         const val COL_PROFILE_IMAGE_PATH = "profile_image_path"
         const val COL_UPDATED_AT = "updated_at"
+
+        const val TABLE_RECURRING_TRANSACTIONS = "recurring_transactions"
+        const val COL_TITLE = "title"
+        const val COL_INTERVAL_UNIT = "interval_unit"
+        const val COL_INTERVAL_COUNT = "interval_count"
+        const val COL_NEXT_DUE_DATE = "next_due_date"
+        const val COL_LAST_REMINDED_DATE = "last_reminded_date"
+        const val COL_IS_ACTIVE = "is_active"
     }
 }

@@ -1,7 +1,9 @@
 package com.expensetracker.app
 
 import android.app.Application
+import com.expensetracker.app.data.BudgetNotificationHelper
 import com.expensetracker.app.data.ConfigPreferences
+import com.expensetracker.app.data.RecurringScheduler
 import com.expensetracker.app.data.SqliteExpenseRepository
 import com.expensetracker.core.data.ExpenseRepository
 
@@ -17,5 +19,7 @@ class ExpenseTrackerApp : Application() {
         super.onCreate()
         configPreferences = ConfigPreferences(applicationContext)
         repository = SqliteExpenseRepository(applicationContext)
+        BudgetNotificationHelper.ensureChannel(applicationContext)
+        RecurringScheduler.scheduleDailyCheck(applicationContext)
     }
 }

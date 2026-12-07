@@ -1,12 +1,26 @@
 -- Expense Tracker Local SQLite Schema (expense_tracker.db, v3)
 -- Created automatically on first launch by ExpenseDatabaseHelper.kt
 
+CREATE TABLE IF NOT EXISTS accounts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    serial_number INTEGER NOT NULL UNIQUE,
+    name TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    short_name TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+
+INSERT OR IGNORE INTO accounts (id, serial_number, name, short_name, is_default, created_at)
+VALUES (1, 1, 'Main', 'MN', 1, 0);
+
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME')),
+    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER')),
     amount TEXT NOT NULL,
     tag_or_source TEXT NULL,
     note TEXT NULL,
+    account_id INTEGER NOT NULL DEFAULT 1,
+    target_account_id INTEGER NULL,
     created_at INTEGER NOT NULL
 );
 
@@ -58,3 +72,17 @@ CREATE TABLE IF NOT EXISTS user_settings (
 
 INSERT OR IGNORE INTO user_settings (id, user_name, phone_number, currency_symbol, profile_image_path, updated_at)
 VALUES (1, '', '', '₹', '', 0);
+
+CREATE TABLE IF NOT EXISTS recurring_transactions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME')),
+    amount TEXT NOT NULL,
+    interval_unit TEXT NOT NULL CHECK(interval_unit IN ('DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY')),
+    interval_count INTEGER NOT NULL DEFAULT 1,
+    next_due_date TEXT NOT NULL,
+    last_reminded_date TEXT NULL,
+    account_id INTEGER NOT NULL DEFAULT 1,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+);

@@ -6,8 +6,15 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="28" />
 
-    <!-- Needed on Android 13+ (API 33+) to post budget warning notifications -->
+    <!-- Needed on Android 13+ (API 33+) to post budget warning and recurring payment notifications -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- Re-arm daily recurring transaction alarm after reboot -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
+    <!-- Optional biometric/fingerprint unlock -->
+    <uses-permission android:name="android.permission.USE_BIOMETRIC" />
+    <uses-permission android:name="android.permission.USE_FINGERPRINT" />
 
     <application
         android:name=".ExpenseTrackerApp"
@@ -27,6 +34,16 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <receiver
+            android:name=".data.RecurringAlarmReceiver"
+            android:enabled="true"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="com.expensetracker.app.ACTION_DAILY_RECURRING_CHECK" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>
