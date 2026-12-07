@@ -24,10 +24,12 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.expensetracker.app.ui.theme.ChartPalette
+import com.expensetracker.app.ui.theme.DarkSurfaceElevated
+import com.expensetracker.app.ui.theme.MonochromeAccentPalette
+import com.expensetracker.app.ui.theme.TextMuted
+import com.expensetracker.app.ui.theme.TextWhite
 import com.expensetracker.core.model.TagAnalytics
 import java.math.BigDecimal
 
@@ -37,22 +39,21 @@ fun BreakdownDonutChart(
     totalAmount: BigDecimal,
     centerLabel: String,
     currencySymbol: String,
-    palette: List<Color> = ChartPalette,
+    palette: List<Color> = MonochromeAccentPalette,
     modifier: Modifier = Modifier
 ) {
-    val trackColor = MaterialTheme.colorScheme.surfaceVariant
     Box(
-        modifier = modifier.size(180.dp),
+        modifier = modifier.size(176.dp),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(164.dp)) {
-            val strokeWidth = 24.dp.toPx()
+        Canvas(modifier = Modifier.size(160.dp)) {
+            val strokeWidth = 20.dp.toPx()
             val arcSize = Size(size.width - strokeWidth, size.height - strokeWidth)
             val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
 
             if (categories.isEmpty() || totalAmount <= BigDecimal.ZERO) {
                 drawArc(
-                    color = trackColor,
+                    color = DarkSurfaceElevated,
                     startAngle = 0f,
                     sweepAngle = 360f,
                     useCenter = false,
@@ -83,14 +84,14 @@ fun BreakdownDonutChart(
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
                 text = centerLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextMuted
             )
+            Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = formatCurrency(totalAmount, currencySymbol),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                style = MaterialTheme.typography.titleLarge,
+                color = TextWhite
             )
         }
     }
@@ -101,7 +102,7 @@ fun CategoryBreakdownRow(
     item: TagAnalytics,
     colorIndex: Int,
     currencySymbol: String,
-    palette: List<Color> = ChartPalette,
+    palette: List<Color> = MonochromeAccentPalette,
     modifier: Modifier = Modifier
 ) {
     val barColor = palette[colorIndex % palette.size]
@@ -119,47 +120,40 @@ fun CategoryBreakdownRow(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(10.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
                         .background(barColor)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = item.label,
+                    text = "${item.label} (${item.transactionCount})",
                     style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
+                    color = TextWhite,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "(${item.transactionCount})",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Spacer(modifier = Modifier.width(12.dp))
             Text(
                 text = "${formatCurrency(item.totalAmount, currencySymbol)} · ${String.format("%.1f", item.percentageOfTotal)}%",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface
+                style = MaterialTheme.typography.labelLarge,
+                color = TextMuted
             )
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(8.dp)
+                .height(6.dp)
                 .clip(RoundedCornerShape(50))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .background(DarkSurfaceElevated)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(fraction)
-                    .height(8.dp)
+                    .height(6.dp)
                     .clip(RoundedCornerShape(50))
                     .background(barColor)
             )
