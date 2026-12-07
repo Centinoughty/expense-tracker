@@ -2,6 +2,8 @@ package com.expensetracker.app.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,6 +56,7 @@ import androidx.compose.material3.rememberDateRangePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -83,6 +88,7 @@ import com.expensetracker.app.ui.theme.DarkSurfaceElevated
 import com.expensetracker.app.ui.theme.IncomeGreen
 import com.expensetracker.app.ui.theme.TextMuted
 import com.expensetracker.app.ui.theme.TextWhite
+import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionType
@@ -99,10 +105,15 @@ private val SHORT_DATE_FMT = DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH
 @Composable
 fun MoneyPage(
     state: MainUiState,
-    // Add income callbacks
+    // Add money to wallet callbacks
     onIncomeAmountChanged: (String) -> Unit,
     onIncomeSourceChanged: (String) -> Unit,
-    onSubmitIncome: () -> Unit,
+    onClearIncomeForm: () -> Unit,
+    onSubmitIncomeToAccount: (Long, () -> Unit) -> Unit,
+    // Wallet transfer callbacks
+    onTransferBetweenWallets: (Long, Long, String, String?, () -> Unit) -> Unit,
+    onClearMoneyError: () -> Unit,
+    onShowMessage: (String) -> Unit,
     // History callbacks
     onFilterSelected: (TransactionFilter) -> Unit,
     onSearchQueryChanged: (String) -> Unit,
@@ -113,6 +124,9 @@ fun MoneyPage(
     modifier: Modifier = Modifier
 ) {
     val currency = state.userSettings.currencySymbol
+    val accounts = state.accounts.ifEmpty { listOf(state.activeAccount) }
+    var selectedWalletForIncome by remember { mutableStateOf<Account?>(null) }
+    var showTransferDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Transaction?>(null) }
     var showCustomDatePicker by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -137,15 +151,56 @@ fun MoneyPage(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Section to add income
-        item(key = "add_income_section") {
-            AddIncomeSection(
-                state = state,
-                currency = currency,
-                onAmountChanged = onIncomeAmountChanged,
-                onSourceChanged = onIncomeSourceChanged,
-                onSubmitIncome = onSubmitIncome
-            )
+        // 1. Wallets / Profiles list (click any profile/wallet to add money; Transfer button top-right)
+        item(key = "wallets_section") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Wallets",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextWhite
+                    )
+                    TextButton(
+                        onClick = {
+                            if (accounts.size < 2) {
+                                onShowMessage("Create another wallet under Profile -> Manage Accounts to transfer")
+                            } else {
+                                onClearMoneyError()
+                                showTransferDialog = true
+                            }
+                        },
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            tint = AccentBlueText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Transfer",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AccentBlueText
+                        )
+                    }
+                }
+
+                accounts.forEach { account ->
+                    WalletProfileCard(
+                        account = account,
+                        currencySymbol = currency,
+                        onClick = {
+                            onClearIncomeForm()
+                            selectedWalletForIncome = account
+                        }
+                    )
+                }
+            }
         }
 
         // 2. Transaction history controls section
@@ -174,7 +229,7 @@ fun MoneyPage(
                         .defaultMinSize(minHeight = 52.dp),
                     placeholder = {
                         Text(
-                            text = "Search by name or category",
+                            text = "Search by name, wallet, or category",
                             style = MaterialTheme.typography.bodyLarge
                         )
                     },
@@ -349,6 +404,39 @@ fun MoneyPage(
         }
     }
 
+    selectedWalletForIncome?.let { targetWallet ->
+        AddMoneyToWalletDialog(
+            wallet = targetWallet,
+            currency = currency,
+            state = state,
+            onAmountChanged = onIncomeAmountChanged,
+            onSourceChanged = onIncomeSourceChanged,
+            onDismiss = { selectedWalletForIncome = null },
+            onSubmit = {
+                onSubmitIncomeToAccount(targetWallet.id) {
+                    selectedWalletForIncome = null
+                }
+            }
+        )
+    }
+
+    if (showTransferDialog && accounts.size >= 2) {
+        TransferBetweenWalletsDialog(
+            accounts = accounts,
+            currency = currency,
+            errorMessage = state.moneyError,
+            onDismiss = {
+                onClearMoneyError()
+                showTransferDialog = false
+            },
+            onConfirmTransfer = { fromId, toId, rawAmount, rawNote ->
+                onTransferBetweenWallets(fromId, toId, rawAmount, rawNote) {
+                    showTransferDialog = false
+                }
+            }
+        )
+    }
+
     if (showCustomDatePicker) {
         val dateRangePickerState = rememberDateRangePickerState()
         DatePickerDialog(
@@ -399,7 +487,10 @@ fun MoneyPage(
     }
 
     pendingDelete?.let { tx ->
-        val label = tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
+        val label = when (tx.type) {
+            TransactionType.TRANSFER -> "Transfer (${tx.tagOrSource.orEmpty()})"
+            else -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
+        }
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             containerColor = DarkCardSurface,
@@ -437,12 +528,93 @@ fun MoneyPage(
 }
 
 @Composable
-private fun AddIncomeSection(
-    state: MainUiState,
+private fun WalletProfileCard(
+    account: Account,
+    currencySymbol: String,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+        border = BorderStroke(1.dp, BorderSubtle),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(DarkSurfaceElevated)
+                        .border(1.dp, BorderSubtle, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = account.serialNumber.toString(),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextWhite
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = account.name,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = TextWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = account.shortName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted
+                        )
+                    }
+                    Text(
+                        text = "Tap to add money",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Text(
+                text = formatCurrency(account.balance, currencySymbol),
+                style = MaterialTheme.typography.labelLarge,
+                color = TextWhite
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddMoneyToWalletDialog(
+    wallet: Account,
     currency: String,
+    state: MainUiState,
     onAmountChanged: (String) -> Unit,
     onSourceChanged: (String) -> Unit,
-    onSubmitIncome: () -> Unit
+    onDismiss: () -> Unit,
+    onSubmit: () -> Unit
 ) {
     val focusManager = LocalFocusManager.current
     var amountSelection by remember { mutableStateOf(TextRange.Zero) }
@@ -470,199 +642,334 @@ private fun AddIncomeSection(
         }
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-        border = BorderStroke(1.dp, BorderSubtle),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Text(
-                text = "Add Income",
-                style = MaterialTheme.typography.titleLarge,
-                color = TextWhite
-            )
-
-            OutlinedTextField(
-                value = TextFieldValue(
-                    text = state.incomeAmountInput,
-                    selection = amountSelection
-                ),
-                onValueChange = { newValue ->
-                    val wasEmpty = state.incomeAmountInput.isEmpty()
-                    val filtered = MainViewModel.filterDecimalInput(newValue.text)
-                    amountSelection = if (wasEmpty && newValue.text.startsWith(".")) {
-                        TextRange(filtered.length)
-                    } else if (filtered != newValue.text) {
-                        TextRange(filtered.length)
-                    } else {
-                        TextRange(
-                            newValue.selection.start.coerceIn(0, filtered.length),
-                            newValue.selection.end.coerceIn(0, filtered.length)
-                        )
-                    }
-                    onAmountChanged(filtered)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Amount", style = MaterialTheme.typography.bodyMedium) },
-                placeholder = { Text("0.00", style = MaterialTheme.typography.titleLarge) },
-                prefix = {
-                    Text(
-                        text = "$currency ",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = TextWhite
-                    )
-                },
-                textStyle = MaterialTheme.typography.titleLarge.copy(color = TextWhite),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Decimal,
-                    imeAction = ImeAction.Next
-                ),
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentBlue,
-                    focusedLabelColor = AccentBlueText,
-                    unfocusedBorderColor = BorderSubtle
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkCardSurface,
+        title = {
+            Column {
+                Text(
+                    text = "Add Money",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
                 )
-            )
-
-            OutlinedTextField(
-                value = TextFieldValue(
-                    text = state.incomeSourceInput,
-                    selection = sourceSelection
-                ),
-                onValueChange = { newValue ->
-                    sourceSelection = newValue.selection
-                    onSourceChanged(newValue.text)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("Category", style = MaterialTheme.typography.bodyMedium) },
-                placeholder = { Text("Salary, Freelance", style = MaterialTheme.typography.bodyLarge) },
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Words,
-                    imeAction = ImeAction.Done
-                ),
-                keyboardActions = KeyboardActions(
-                    onDone = {
-                        focusManager.clearFocus()
-                        onSubmitIncome()
-                    }
-                ),
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = AccentBlue,
-                    focusedLabelColor = AccentBlueText,
-                    unfocusedBorderColor = BorderSubtle
+                Text(
+                    text = "#${wallet.serialNumber} ${wallet.name} (${wallet.shortName})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
                 )
-            )
-
-            val trimmedCategory = state.incomeSourceInput.trim()
-            val matchedCategory = state.incomeCategories.firstOrNull {
-                it.name.equals(trimmedCategory, ignoreCase = true)
             }
-            val inlineSuggestions = when {
-                trimmedCategory.isEmpty() -> state.incomeCategories.map { it.name }
-                matchedCategory != null -> listOf(matchedCategory.name)
-                else -> state.incomeSourceSuggestions
-            }
-
-            if (inlineSuggestions.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    inlineSuggestions.forEach { suggestion ->
-                        val isSelected = trimmedCategory.equals(suggestion, ignoreCase = true)
-                        Surface(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 44.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable {
-                                    val next = if (isSelected) "" else suggestion
-                                    sourceSelection = TextRange(next.length)
-                                    onSourceChanged(next)
-                                },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (isSelected || trimmedCategory.isNotEmpty()) {
-                                AccentBlueSoft
-                            } else {
-                                Color.Transparent
-                            },
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isSelected || trimmedCategory.isNotEmpty()) {
-                                    AccentBlue
-                                } else {
-                                    BorderSubtle
-                                }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = TextFieldValue(
+                        text = state.incomeAmountInput,
+                        selection = amountSelection
+                    ),
+                    onValueChange = { newValue ->
+                        val wasEmpty = state.incomeAmountInput.isEmpty()
+                        val filtered = MainViewModel.filterDecimalInput(newValue.text)
+                        amountSelection = if (wasEmpty && newValue.text.startsWith(".")) {
+                            TextRange(filtered.length)
+                        } else if (filtered != newValue.text) {
+                            TextRange(filtered.length)
+                        } else {
+                            TextRange(
+                                newValue.selection.start.coerceIn(0, filtered.length),
+                                newValue.selection.end.coerceIn(0, filtered.length)
                             )
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = suggestion,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextWhite
+                        }
+                        onAmountChanged(filtered)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Amount ($currency)", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("0.00", style = MaterialTheme.typography.bodyLarge) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = BorderSubtle
+                    )
+                )
+
+                OutlinedTextField(
+                    value = TextFieldValue(
+                        text = state.incomeSourceInput,
+                        selection = sourceSelection
+                    ),
+                    onValueChange = { newValue ->
+                        sourceSelection = newValue.selection
+                        onSourceChanged(newValue.text)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Category (optional)", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("Salary, Top-up", style = MaterialTheme.typography.bodyLarge) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            focusManager.clearFocus()
+                            onSubmit()
+                        }
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = BorderSubtle
+                    )
+                )
+
+                val trimmedCategory = state.incomeSourceInput.trim()
+                val matchedCategory = state.incomeCategories.firstOrNull {
+                    it.name.equals(trimmedCategory, ignoreCase = true)
+                }
+                val inlineSuggestions = when {
+                    trimmedCategory.isEmpty() -> state.incomeCategories.map { it.name }
+                    matchedCategory != null -> listOf(matchedCategory.name)
+                    else -> state.incomeSourceSuggestions
+                }
+
+                if (inlineSuggestions.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        inlineSuggestions.forEach { suggestion ->
+                            val isSelected = trimmedCategory.equals(suggestion, ignoreCase = true)
+                            Surface(
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        val next = if (isSelected) "" else suggestion
+                                        sourceSelection = TextRange(next.length)
+                                        onSourceChanged(next)
+                                    },
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isSelected || trimmedCategory.isNotEmpty()) {
+                                    AccentBlueSoft
+                                } else {
+                                    Color.Transparent
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected || trimmedCategory.isNotEmpty()) AccentBlue else BorderSubtle
                                 )
+                            ) {
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = suggestion,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextWhite
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            AnimatedVisibility(visible = state.incomeError != null) {
-                Text(
-                    text = state.incomeError.orEmpty(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = AccentBlueText
-                )
-            }
-
-            Button(
-                onClick = {
-                    focusManager.clearFocus()
-                    onSubmitIncome()
-                },
-                enabled = !state.isSubmittingIncome,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = AccentBlue,
-                    contentColor = Color.White,
-                    disabledContainerColor = DarkSurfaceElevated
-                )
-            ) {
-                if (state.isSubmittingIncome) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp
-                    )
-                } else {
+                AnimatedVisibility(visible = state.incomeError != null) {
                     Text(
-                        text = "Add Income",
-                        style = MaterialTheme.typography.labelLarge
+                        text = state.incomeError.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AccentBlueText
                     )
                 }
             }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    focusManager.clearFocus()
+                    onSubmit()
+                },
+                enabled = !state.isSubmittingIncome,
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
+            ) {
+                Text("Add Money", style = MaterialTheme.typography.labelLarge, color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+            ) {
+                Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+            }
         }
+    )
+}
+
+@Composable
+private fun TransferBetweenWalletsDialog(
+    accounts: List<Account>,
+    currency: String,
+    errorMessage: String?,
+    onDismiss: () -> Unit,
+    onConfirmTransfer: (Long, Long, String, String?) -> Unit
+) {
+    val focusManager = LocalFocusManager.current
+    var fromId by remember { mutableLongStateOf(accounts.first().id) }
+    var toId by remember {
+        mutableLongStateOf(accounts.firstOrNull { it.id != accounts.first().id }?.id ?: accounts.first().id)
     }
+    var amountInput by remember { mutableStateOf("") }
+    var noteInput by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkCardSurface,
+        title = {
+            Text("Transfer Money", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("From Wallet", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    accounts.forEach { acc ->
+                        val selected = acc.id == fromId
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                val previousFrom = fromId
+                                fromId = acc.id
+                                if (toId == acc.id) {
+                                    toId = previousFrom
+                                }
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            label = {
+                                Text("#${acc.serialNumber} ${acc.shortName}", style = MaterialTheme.typography.bodyMedium)
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentBlueSoft,
+                                selectedLabelColor = TextWhite
+                            )
+                        )
+                    }
+                }
+
+                Text("To Wallet", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    accounts.forEach { acc ->
+                        val selected = acc.id == toId
+                        FilterChip(
+                            selected = selected,
+                            onClick = {
+                                val previousTo = toId
+                                toId = acc.id
+                                if (fromId == acc.id) {
+                                    fromId = previousTo
+                                }
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            label = {
+                                Text("#${acc.serialNumber} ${acc.shortName}", style = MaterialTheme.typography.bodyMedium)
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentBlueSoft,
+                                selectedLabelColor = TextWhite
+                            )
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = amountInput,
+                    onValueChange = { amountInput = MainViewModel.filterDecimalInput(it) },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Amount ($currency)", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("0.00", style = MaterialTheme.typography.bodyLarge) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = BorderSubtle
+                    )
+                )
+
+                OutlinedTextField(
+                    value = noteInput,
+                    onValueChange = { noteInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Note (optional)", style = MaterialTheme.typography.bodyMedium) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
+                        imeAction = ImeAction.Done
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = BorderSubtle
+                    )
+                )
+
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AccentBlueText
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    focusManager.clearFocus()
+                    onConfirmTransfer(fromId, toId, amountInput, noteInput)
+                },
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
+            ) {
+                Text("Transfer", style = MaterialTheme.typography.labelLarge, color = Color.White)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+            ) {
+                Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+            }
+        }
+    )
 }
 
 @Composable
@@ -672,11 +979,37 @@ private fun TransactionTableRow(
     onDeleteClick: () -> Unit
 ) {
     val isIncome = transaction.type == TransactionType.INCOME
-    val primaryLabel = transaction.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
-    val formattedAmount = if (isIncome) {
-        "+${formatCurrency(transaction.amount, currencySymbol)}"
+    val isTransfer = transaction.type == TransactionType.TRANSFER
+
+    val serialLabel = if (isTransfer) {
+        "${transaction.accountSerialNumber}→${transaction.targetAccountSerialNumber ?: "?"}"
     } else {
-        formatCurrency(transaction.amount, currencySymbol)
+        transaction.accountSerialNumber.toString()
+    }
+
+    val primaryLabel = if (isTransfer) {
+        val route = "${transaction.accountShortName} → ${transaction.targetAccountShortName ?: "?"}"
+        "Transfer · $route"
+    } else {
+        transaction.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
+    }
+
+    val subtitleDate = if (isTransfer && !transaction.note.isNullOrBlank()) {
+        "${formatExpandedDate(transaction.createdAt)} · ${transaction.note}"
+    } else {
+        formatExpandedDate(transaction.createdAt)
+    }
+
+    val formattedAmount = when (transaction.type) {
+        TransactionType.INCOME -> "+${formatCurrency(transaction.amount, currencySymbol)}"
+        TransactionType.EXPENSE -> formatCurrency(transaction.amount, currencySymbol)
+        TransactionType.TRANSFER -> "⇄ ${formatCurrency(transaction.amount, currencySymbol)}"
+    }
+
+    val amountColor = when (transaction.type) {
+        TransactionType.INCOME -> IncomeGreen
+        TransactionType.EXPENSE -> TextWhite
+        TransactionType.TRANSFER -> AccentBlueText
     }
 
     Row(
@@ -687,6 +1020,25 @@ private fun TransactionTableRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        // Profile serial number (sl.no) icon
+        Box(
+            modifier = Modifier
+                .defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(if (isTransfer) AccentBlueSoft else DarkCardSurface)
+                .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = serialLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                color = if (isTransfer) AccentBlueText else TextMuted
+            )
+        }
+
+        Spacer(modifier = Modifier.width(12.dp))
+
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = primaryLabel,
@@ -697,9 +1049,11 @@ private fun TransactionTableRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = formatExpandedDate(transaction.createdAt),
+                text = subtitleDate,
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextMuted
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -708,7 +1062,7 @@ private fun TransactionTableRow(
         Text(
             text = formattedAmount,
             style = MaterialTheme.typography.labelLarge,
-            color = if (isIncome) IncomeGreen else TextWhite
+            color = amountColor
         )
 
         IconButton(

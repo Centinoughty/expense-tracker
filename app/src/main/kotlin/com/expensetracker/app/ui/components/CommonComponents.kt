@@ -3,6 +3,7 @@ package com.expensetracker.app.ui.components
 import java.math.BigDecimal
 import java.text.DecimalFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -22,4 +23,8 @@ fun formatTimestamp(instant: Instant): String {
 
 fun formatExpandedDate(instant: Instant): String {
     return EXPANDED_DATE_FORMATTER.format(instant.atZone(ZoneId.systemDefault()))
+}
+
+fun formatExpandedLocalDate(date: LocalDate): String {
+    return EXPANDED_DATE_FORMATTER.format(date)
 }

@@ -144,15 +144,27 @@ fun AnalyticsPage(
             border = BorderStroke(1.dp, BorderSubtle),
             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SummaryStatCell("Income", formatCurrency(analytics.totalIncome, currency))
-                SummaryStatCell("Expenses", formatCurrency(analytics.totalExpenses, currency))
-                SummaryStatCell("Balance", formatCurrency(analytics.netBalance, currency))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    SummaryStatCell("Income", formatCurrency(analytics.totalIncome, currency))
+                    SummaryStatCell("Expenses", formatCurrency(analytics.totalExpenses, currency))
+                    SummaryStatCell("Balance", formatCurrency(analytics.netBalance, currency))
+                }
+                if (analytics.transferCount > 0) {
+                    Text(
+                        text = "Internal Transfers: ${formatCurrency(analytics.totalTransfers, currency)} (${analytics.transferCount})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AccentBlueText
+                    )
+                }
             }
         }
 
@@ -200,10 +212,21 @@ fun AnalyticsPage(
             }
         }
 
-        val isExpenseMode = state.analyticsViewMode == AnalyticsViewMode.EXPENSE
-        val categories = if (isExpenseMode) analytics.spendingByTag else analytics.incomeBySource
-        val topItem = if (isExpenseMode) analytics.topSpendingCategory else analytics.topIncomeSource
-        val totalForMode = if (isExpenseMode) analytics.totalExpenses else analytics.totalIncome
+        val categories = when (state.analyticsViewMode) {
+            AnalyticsViewMode.EXPENSE -> analytics.spendingByTag
+            AnalyticsViewMode.INCOME -> analytics.incomeBySource
+            AnalyticsViewMode.TRANSFERS -> analytics.transfersByRoute
+        }
+        val topItem = when (state.analyticsViewMode) {
+            AnalyticsViewMode.EXPENSE -> analytics.topSpendingCategory
+            AnalyticsViewMode.INCOME -> analytics.topIncomeSource
+            AnalyticsViewMode.TRANSFERS -> analytics.topTransferRoute
+        }
+        val totalForMode = when (state.analyticsViewMode) {
+            AnalyticsViewMode.EXPENSE -> analytics.totalExpenses
+            AnalyticsViewMode.INCOME -> analytics.totalIncome
+            AnalyticsViewMode.TRANSFERS -> analytics.totalTransfers
+        }
 
         if (categories.isEmpty()) {
             Box(
@@ -213,7 +236,11 @@ fun AnalyticsPage(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "No transactions yet",
+                    text = if (state.analyticsViewMode == AnalyticsViewMode.TRANSFERS) {
+                        "No transfers yet"
+                    } else {
+                        "No transactions yet"
+                    },
                     style = MaterialTheme.typography.bodyLarge,
                     color = TextMuted
                 )
@@ -232,10 +259,10 @@ fun AnalyticsPage(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = if (isExpenseMode) {
-                            "Most Spent On (${state.analyticsPeriod.label})"
-                        } else {
-                            "Top Income Source (${state.analyticsPeriod.label})"
+                        text = when (state.analyticsViewMode) {
+                            AnalyticsViewMode.EXPENSE -> "Most Spent On (${state.analyticsPeriod.label})"
+                            AnalyticsViewMode.INCOME -> "Top Income Source (${state.analyticsPeriod.label})"
+                            AnalyticsViewMode.TRANSFERS -> "Top Transfer Route (${state.analyticsPeriod.label})"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextMuted
@@ -271,7 +298,11 @@ fun AnalyticsPage(
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Text(
-                        text = if (isExpenseMode) "Expense Breakdown" else "Income Breakdown",
+                        text = when (state.analyticsViewMode) {
+                            AnalyticsViewMode.EXPENSE -> "Expense Breakdown"
+                            AnalyticsViewMode.INCOME -> "Income Breakdown"
+                            AnalyticsViewMode.TRANSFERS -> "Transfer Breakdown"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         color = TextWhite
                     )
@@ -283,7 +314,11 @@ fun AnalyticsPage(
                         BreakdownDonutChart(
                             categories = categories,
                             totalAmount = totalForMode,
-                            centerLabel = if (isExpenseMode) "Spent" else "Income",
+                            centerLabel = when (state.analyticsViewMode) {
+                                AnalyticsViewMode.EXPENSE -> "Spent"
+                                AnalyticsViewMode.INCOME -> "Income"
+                                AnalyticsViewMode.TRANSFERS -> "Moved"
+                            },
                             currencySymbol = currency,
                             palette = MonochromeAccentPalette
                         )

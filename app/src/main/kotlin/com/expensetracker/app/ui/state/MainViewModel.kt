@@ -11,6 +11,8 @@ import com.expensetracker.core.data.ExpenseRepository
 import com.expensetracker.core.model.BudgetAlert
 import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.LocalDatabaseInfo
+import com.expensetracker.core.model.RecurrenceInterval
+import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionType
@@ -27,6 +29,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.time.ZoneId
 
 class MainViewModel(
     private val repository: ExpenseRepository,
@@ -44,6 +47,9 @@ class MainViewModel(
     private val _budgetAlerts = MutableSharedFlow<List<BudgetAlert>>(extraBufferCapacity = 8)
     val budgetAlerts: SharedFlow<List<BudgetAlert>> = _budgetAlerts.asSharedFlow()
 
+    private val _recurringReminders = MutableSharedFlow<List<RecurringTransaction>>(extraBufferCapacity = 8)
+    val recurringReminders: SharedFlow<List<RecurringTransaction>> = _recurringReminders.asSharedFlow()
+
     private var historyLoadJob: Job? = null
     private var analyticsLoadJob: Job? = null
 
@@ -55,45 +61,81 @@ class MainViewModel(
 
     private fun buildInitialState(): MainUiState {
         val cachedProfile = configStore.loadCachedUserSettings()
+        val pinEnabled = configStore.isPinSet()
+        val bioEnabled = configStore.isBiometricEnabled()
+        configStore.setLastActiveTimestampMs(System.currentTimeMillis())
         return MainUiState(
             userSettings = cachedProfile,
             nameDraft = cachedProfile.userName,
             phoneDraft = cachedProfile.phoneNumber,
             currencyDraft = cachedProfile.currencySymbol,
-            profileImageDraft = cachedProfile.profileImagePath
+            profileImageDraft = cachedProfile.profileImagePath,
+            isPinEnabled = pinEnabled,
+            isBiometricEnabled = bioEnabled,
+            isAppLocked = pinEnabled || bioEnabled,
+            showDetailsView = false
         )
+    }
+
+    fun setShowDetailsView(show: Boolean) {
+        _uiState.update { it.copy(showDetailsView = show) }
+    }
+
+    fun toggleShowDetailsView() {
+        _uiState.update { it.copy(showDetailsView = !it.showDetailsView) }
+    }
+
+    fun selectQuickAccount(accountId: Long) {
+        _uiState.update { it.copy(selectedQuickAccountId = accountId) }
+    }
+
+    fun cycleQuickAccount(step: Int) {
+        val state = _uiState.value
+        val list = state.accounts
+        if (list.size <= 1) return
+        val currentIdx = list.indexOfFirst { it.id == state.activeAccount.id }.let {
+            if (it < 0) 0 else it
+        }
+        val nextIdx = (currentIdx + step).mod(list.size)
+        _uiState.update { it.copy(selectedQuickAccountId = list[nextIdx].id) }
+    }
+
+    fun openProfileSubPage(subPage: ProfileSubPage) {
+        _uiState.update {
+            it.copy(
+                profileSubPage = subPage,
+                categoryError = null,
+                budgetError = null,
+                recurringError = null,
+                accountError = null,
+                profileError = null
+            )
+        }
+        when (subPage) {
+            ProfileSubPage.BUDGETS -> refreshBudgetsAndProgress()
+            ProfileSubPage.RECURRING -> refreshRecurringTransactions()
+            ProfileSubPage.ACCOUNTS -> refreshAccounts()
+            else -> Unit
+        }
     }
 
     fun selectDetailsTab(tab: DetailsTab) {
         _uiState.update {
             it.copy(
                 selectedDetailsTab = tab,
-                settingsSubPage = if (tab == DetailsTab.SETTINGS) it.settingsSubPage else SettingsSubPage.MENU
+                profileSubPage = if (tab == DetailsTab.PROFILE) it.profileSubPage else ProfileSubPage.MENU
             )
-        }
-    }
-
-    fun openSettingsSubPage(subPage: SettingsSubPage) {
-        _uiState.update {
-            it.copy(
-                settingsSubPage = subPage,
-                categoryError = null,
-                budgetError = null,
-                profileError = null
-            )
-        }
-        if (subPage == SettingsSubPage.BUDGETS) {
-            refreshBudgetsAndProgress()
         }
     }
 
     fun openBudgetManagement() {
         _uiState.update {
             it.copy(
-                selectedDetailsTab = DetailsTab.SETTINGS,
-                settingsSubPage = SettingsSubPage.BUDGETS,
+                selectedDetailsTab = DetailsTab.PROFILE,
+                profileSubPage = ProfileSubPage.BUDGETS,
                 categoryError = null,
                 budgetError = null,
+                recurringError = null,
                 profileError = null
             )
         }
@@ -128,10 +170,16 @@ class MainViewModel(
 
         val amount = (amountResult as ValidationResult.Valid).value
         val tag = (tagResult as ValidationResult.Valid).value
+        val targetAccountId = state.activeAccount.id
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingExpense = true, expenseError = null) }
-            repository.addExpense(amount = amount, tag = tag, note = null).fold(
+            repository.addExpense(
+                amount = amount,
+                tag = tag,
+                note = null,
+                accountId = targetAccountId
+            ).fold(
                 onSuccess = {
                     _uiState.update {
                         it.copy(
@@ -140,6 +188,7 @@ class MainViewModel(
                             isSubmittingExpense = false
                         )
                     }
+                    refreshAccounts()
                     refreshCategories()
                     loadFirstTransactionsPage()
                     loadPeriodAnalytics()
@@ -159,7 +208,7 @@ class MainViewModel(
         }
     }
 
-    // --- Add Income & Source (View 2) ---
+    // --- Add Income / Money to Wallet & Wallet Transfers (View 2) ---
 
     fun onIncomeAmountChanged(value: String) {
         val filtered = filterDecimalInput(value)
@@ -170,7 +219,11 @@ class MainViewModel(
         _uiState.update { it.copy(incomeSourceInput = value, incomeError = null) }
     }
 
-    fun submitIncome() {
+    fun clearIncomeForm() {
+        _uiState.update { it.copy(incomeAmountInput = "", incomeSourceInput = "", incomeError = null) }
+    }
+
+    fun submitIncome(accountId: Long = _uiState.value.activeAccount.id, onSuccess: (() -> Unit)? = null) {
         val state = _uiState.value
         if (state.isSubmittingIncome) return
 
@@ -179,7 +232,7 @@ class MainViewModel(
             _uiState.update { it.copy(incomeError = amountResult.errorMessage) }
             return
         }
-        val sourceResult = InputValidator.validateIncomeSource(state.incomeSourceInput)
+        val sourceResult = InputValidator.normalizeOptionalTag(state.incomeSourceInput)
         if (sourceResult is ValidationResult.Invalid) {
             _uiState.update { it.copy(incomeError = sourceResult.errorMessage) }
             return
@@ -190,8 +243,13 @@ class MainViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingIncome = true, incomeError = null) }
-            repository.addIncome(amount = amount, source = source, note = null).fold(
-                onSuccess = {
+            repository.addIncome(
+                amount = amount,
+                source = source,
+                note = null,
+                accountId = accountId
+            ).fold(
+                onSuccess = { created ->
                     _uiState.update {
                         it.copy(
                             incomeAmountInput = "",
@@ -199,21 +257,76 @@ class MainViewModel(
                             isSubmittingIncome = false
                         )
                     }
+                    refreshAccounts()
                     refreshCategories()
                     loadFirstTransactionsPage()
                     loadPeriodAnalytics()
-                    _messages.tryEmit("Income added from $source")
+                    val catSuffix = source?.let { " ($it)" }.orEmpty()
+                    _messages.tryEmit("Added to ${created.accountName}$catSuffix")
+                    onSuccess?.invoke()
                 },
                 onFailure = { error ->
                     _uiState.update {
                         it.copy(
                             isSubmittingIncome = false,
-                            incomeError = error.message ?: "Failed to save income"
+                            incomeError = error.message ?: "Failed to add money"
                         )
                     }
                 }
             )
         }
+    }
+
+    fun transferBetweenWallets(
+        fromAccountId: Long,
+        toAccountId: Long,
+        rawAmount: String,
+        rawNote: String? = null,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        if (fromAccountId == toAccountId) {
+            _uiState.update { it.copy(moneyError = "Choose two different wallets") }
+            return
+        }
+        val amountResult = InputValidator.validateAmount(rawAmount)
+        if (amountResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(moneyError = amountResult.errorMessage) }
+            return
+        }
+        val noteResult = InputValidator.normalizeOptionalNote(rawNote)
+        if (noteResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(moneyError = noteResult.errorMessage) }
+            return
+        }
+        val amount = (amountResult as ValidationResult.Valid).value
+        val note = (noteResult as ValidationResult.Valid).value
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(moneyError = null) }
+            repository.addTransfer(
+                fromAccountId = fromAccountId,
+                toAccountId = toAccountId,
+                amount = amount,
+                note = note
+            ).fold(
+                onSuccess = { tx ->
+                    refreshAccounts()
+                    loadFirstTransactionsPage()
+                    loadPeriodAnalytics()
+                    _messages.tryEmit("Transferred ${tx.tagOrSource ?: ""}".trim())
+                    onSuccess?.invoke()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(moneyError = err.message ?: "Transfer failed")
+                    }
+                }
+            )
+        }
+    }
+
+    fun clearMoneyError() {
+        _uiState.update { it.copy(moneyError = null) }
     }
 
     // --- Paginated History with Search & Date Filters ---
@@ -334,6 +447,7 @@ class MainViewModel(
         viewModelScope.launch {
             repository.deleteTransaction(transaction.id).fold(
                 onSuccess = {
+                    refreshAccounts()
                     loadFirstTransactionsPage()
                     loadPeriodAnalytics()
                     refreshBudgetsAndProgress()
@@ -674,11 +788,353 @@ class MainViewModel(
         _messages.tryEmit(message)
     }
 
+    // --- Accounts / Wallets Management ---
+
+    fun addAccount(rawName: String, rawShortName: String) {
+        val nameResult = InputValidator.validateAccountName(rawName)
+        if (nameResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = nameResult.errorMessage) }
+            return
+        }
+        val validName = (nameResult as ValidationResult.Valid).value
+        val shortResult = InputValidator.normalizeAccountShortName(rawShortName, validName)
+        if (shortResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = shortResult.errorMessage) }
+            return
+        }
+        val validShort = (shortResult as ValidationResult.Valid).value
+
+        viewModelScope.launch {
+            repository.addAccount(validName, validShort).fold(
+                onSuccess = { created ->
+                    _uiState.update { it.copy(accountError = null) }
+                    refreshAccounts()
+                    _messages.tryEmit("Wallet #${created.serialNumber} ${created.name} added")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Could not add wallet (name may already exist)")
+                    }
+                }
+            )
+        }
+    }
+
+    fun updateAccount(accountId: Long, rawName: String, rawShortName: String) {
+        val nameResult = InputValidator.validateAccountName(rawName)
+        if (nameResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = nameResult.errorMessage) }
+            return
+        }
+        val validName = (nameResult as ValidationResult.Valid).value
+        val shortResult = InputValidator.normalizeAccountShortName(rawShortName, validName)
+        if (shortResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = shortResult.errorMessage) }
+            return
+        }
+        val validShort = (shortResult as ValidationResult.Valid).value
+
+        viewModelScope.launch {
+            repository.updateAccount(accountId, validName, validShort).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(accountError = null) }
+                    refreshAccounts()
+                    loadFirstTransactionsPage()
+                    refreshRecurringTransactions()
+                    _messages.tryEmit("Wallet updated")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Failed to update wallet")
+                    }
+                }
+            )
+        }
+    }
+
+    fun setDefaultAccount(accountId: Long) {
+        viewModelScope.launch {
+            repository.setDefaultAccount(accountId).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(accountError = null, selectedQuickAccountId = null) }
+                    refreshAccounts()
+                    _messages.tryEmit("Default wallet updated")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Failed to set default wallet")
+                    }
+                }
+            )
+        }
+    }
+
+    fun moveAccount(accountId: Long, delta: Int) {
+        val current = _uiState.value.accounts
+        val idx = current.indexOfFirst { it.id == accountId }
+        if (idx < 0) return
+        val targetIdx = idx + delta
+        if (targetIdx !in current.indices) return
+
+        val reordered = current.toMutableList()
+        val moved = reordered.removeAt(idx)
+        reordered.add(targetIdx, moved)
+        val orderedIds = reordered.map { it.id }
+
+        viewModelScope.launch {
+            repository.reorderAccounts(orderedIds).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(accountError = null) }
+                    refreshAccounts()
+                    loadFirstTransactionsPage()
+                    refreshRecurringTransactions()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Failed to reorder wallets")
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteAccount(accountId: Long) {
+        viewModelScope.launch {
+            repository.deleteAccount(accountId).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(accountError = null) }
+                    refreshAccounts()
+                    refreshRecurringTransactions()
+                    _messages.tryEmit("Wallet deleted")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Could not delete wallet")
+                    }
+                }
+            )
+        }
+    }
+
+    private fun refreshAccounts() {
+        viewModelScope.launch {
+            val list = repository.getAccounts().getOrNull() ?: return@launch
+            _uiState.update { it.copy(accounts = list) }
+        }
+    }
+
+    // --- Security (PIN, Fingerprint, 10-min Inactivity Lock, Full App Reset) ---
+
+    fun recordUserActivity(nowMs: Long = System.currentTimeMillis()) {
+        if (!_uiState.value.isAppLocked) {
+            configStore.setLastActiveTimestampMs(nowMs)
+        }
+    }
+
+    fun checkInactivityAndLock(nowMs: Long = System.currentTimeMillis()) {
+        val lastActive = configStore.getLastActiveTimestampMs()
+        if (lastActive > 0L && (nowMs - lastActive) >= INACTIVITY_TIMEOUT_MS) {
+            resetToHomeOnTimeout(nowMs)
+        }
+    }
+
+    fun resetToHomeOnTimeout(nowMs: Long = System.currentTimeMillis()) {
+        val shouldLock = configStore.isPinSet() || configStore.isBiometricEnabled()
+        _uiState.update {
+            it.copy(
+                showDetailsView = false,
+                selectedDetailsTab = DetailsTab.MONEY,
+                profileSubPage = ProfileSubPage.MENU,
+                selectedQuickAccountId = null,
+                isAppLocked = shouldLock,
+                lockError = null
+            )
+        }
+        if (!shouldLock) {
+            configStore.setLastActiveTimestampMs(nowMs)
+        }
+    }
+
+    fun unlockWithPin(pin: String, nowMs: Long = System.currentTimeMillis()) {
+        if (configStore.verifyPin(pin)) {
+            configStore.setLastActiveTimestampMs(nowMs)
+            _uiState.update { it.copy(isAppLocked = false, lockError = null) }
+        } else {
+            _uiState.update { it.copy(lockError = "Incorrect PIN") }
+        }
+    }
+
+    fun clearLockError() {
+        _uiState.update { it.copy(lockError = null) }
+    }
+
+    fun unlockWithBiometric(nowMs: Long = System.currentTimeMillis()) {
+        configStore.setLastActiveTimestampMs(nowMs)
+        _uiState.update { it.copy(isAppLocked = false, lockError = null) }
+    }
+
+    fun verifyCurrentPin(pin: String): Boolean = configStore.verifyPin(pin)
+
+    fun setSecurityPin(pin: String) {
+        if (pin.length != 4 || !pin.all { it.isDigit() }) {
+            _messages.tryEmit("PIN must be 4 digits")
+            return
+        }
+        configStore.setPin(pin)
+        _uiState.update { it.copy(isPinEnabled = true) }
+        _messages.tryEmit("PIN lock enabled")
+    }
+
+    fun removeSecurityPin() {
+        configStore.clearPin()
+        _uiState.update { it.copy(isPinEnabled = false) }
+        _messages.tryEmit("PIN lock removed")
+    }
+
+    fun setBiometricEnabled(enabled: Boolean) {
+        configStore.setBiometricEnabled(enabled)
+        _uiState.update { it.copy(isBiometricEnabled = enabled) }
+        _messages.tryEmit(if (enabled) "Fingerprint unlock enabled" else "Fingerprint unlock disabled")
+    }
+
+    fun deleteAllAppData(onBeforeReset: (() -> Unit)? = null) {
+        viewModelScope.launch {
+            onBeforeReset?.invoke()
+            repository.deleteAllData().fold(
+                onSuccess = {
+                    configStore.clearAllPreferences()
+                    _uiState.update {
+                        MainUiState(
+                            selectedDetailsTab = DetailsTab.PROFILE,
+                            profileSubPage = ProfileSubPage.MENU
+                        )
+                    }
+                    refreshFromDatabase()
+                    _messages.tryEmit("All app data deleted")
+                },
+                onFailure = { err ->
+                    _messages.tryEmit(err.message ?: "Failed to delete app data")
+                }
+            )
+        }
+    }
+
+    // --- Recurring Transactions ---
+
+    fun addRecurringTransaction(
+        title: String,
+        type: TransactionType,
+        rawAmount: String,
+        interval: RecurrenceInterval,
+        intervalCount: Int,
+        startDate: LocalDate,
+        accountId: Long = _uiState.value.activeAccount.id,
+        today: LocalDate = LocalDate.now()
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) {
+            _uiState.update { it.copy(recurringError = "Title is required") }
+            return
+        }
+        if (cleanTitle.length > 60) {
+            _uiState.update { it.copy(recurringError = "Title must be 60 characters or fewer") }
+            return
+        }
+        val amountValidation = InputValidator.validateAmount(rawAmount)
+        if (amountValidation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(recurringError = amountValidation.errorMessage) }
+            return
+        }
+        val amount = (amountValidation as ValidationResult.Valid).value
+
+        viewModelScope.launch {
+            repository.addRecurringTransaction(
+                title = cleanTitle,
+                type = type,
+                amount = amount,
+                interval = interval,
+                intervalCount = intervalCount.coerceAtLeast(1),
+                startDate = startDate,
+                accountId = accountId
+            ).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(recurringError = null) }
+                    processRecurringInternal(today)
+                    _messages.tryEmit("Recurring transaction added")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(recurringError = err.message ?: "Failed to add recurring transaction")
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteRecurringTransaction(id: Long) {
+        viewModelScope.launch {
+            repository.deleteRecurringTransaction(id).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(recurringError = null) }
+                    refreshRecurringTransactions()
+                    _messages.tryEmit("Recurring transaction deleted")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(recurringError = err.message ?: "Failed to delete recurring transaction")
+                    }
+                }
+            )
+        }
+    }
+
+    fun processDueRecurring(today: LocalDate = LocalDate.now()) {
+        viewModelScope.launch {
+            processRecurringInternal(today)
+        }
+    }
+
+    private fun refreshRecurringTransactions() {
+        viewModelScope.launch {
+            val rules = repository.getRecurringTransactions().getOrNull() ?: return@launch
+            _uiState.update { it.copy(recurringTransactions = rules) }
+        }
+    }
+
+    private suspend fun processRecurringInternal(today: LocalDate = LocalDate.now()) {
+        val result = repository.processDueRecurringTransactions(
+            today = today,
+            zoneId = ZoneId.systemDefault()
+        ).getOrNull()
+        val updatedRules = repository.getRecurringTransactions().getOrNull().orEmpty()
+        _uiState.update { it.copy(recurringTransactions = updatedRules) }
+
+        if (result != null) {
+            if (result.createdTransactions.isNotEmpty()) {
+                refreshAccounts()
+                refreshCategories()
+                loadFirstTransactionsPage()
+                loadPeriodAnalytics()
+                val hasExpense = result.createdTransactions.any { it.type == TransactionType.EXPENSE }
+                if (hasExpense) {
+                    evaluateAndDispatchBudgetAlerts(affectedCategory = null)
+                } else {
+                    refreshBudgetsAndProgress()
+                }
+            }
+            if (result.dayBeforeReminders.isNotEmpty()) {
+                _recurringReminders.tryEmit(result.dayBeforeReminders)
+            }
+        }
+    }
+
     fun refreshFromDatabase() {
         viewModelScope.launch {
             val dbInfo = repository.initialize().getOrElse {
                 LocalDatabaseInfo(isReady = false)
             }
+            processRecurringInternal(LocalDate.now())
+            val allAccounts = repository.getAccounts().getOrElse { emptyList() }
             val allCategories = repository.getCategories().getOrElse { emptyList() }
             val loadedSettings = repository.getUserSettings().getOrNull()?.let { dbSettings ->
                 val merged = if (dbSettings.userName.isBlank() &&
@@ -699,22 +1155,27 @@ class MainViewModel(
             _uiState.update {
                 it.copy(
                     databaseInfo = dbInfo,
+                    accounts = allAccounts,
                     expenseCategories = allCategories.filter { c -> c.type == TransactionType.EXPENSE },
                     incomeCategories = allCategories.filter { c -> c.type == TransactionType.INCOME },
                     userSettings = loadedSettings,
                     nameDraft = loadedSettings.userName,
                     phoneDraft = loadedSettings.phoneNumber,
                     currencyDraft = loadedSettings.currencySymbol,
-                    profileImageDraft = loadedSettings.profileImagePath
+                    profileImageDraft = loadedSettings.profileImagePath,
+                    isPinEnabled = configStore.isPinSet(),
+                    isBiometricEnabled = configStore.isBiometricEnabled()
                 )
             }
+            loadFirstTransactionsPage()
+            loadPeriodAnalytics()
+            refreshBudgetsAndProgress()
         }
-        loadFirstTransactionsPage()
-        loadPeriodAnalytics()
-        refreshBudgetsAndProgress()
     }
 
     companion object {
+        const val INACTIVITY_TIMEOUT_MS = 10L * 60L * 1000L
+
         fun filterDecimalInput(raw: String): String {
             val result = StringBuilder()
             var hasDot = false

@@ -33,7 +33,11 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -84,12 +88,15 @@ fun QuickExpenseScreen(
     onAmountChanged: (String) -> Unit,
     onTagChanged: (String) -> Unit,
     onSubmitExpense: () -> Unit,
+    onSelectAccount: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
+    val accounts = state.accounts.ifEmpty { listOf(state.activeAccount) }
 
     var amountSelection by remember { mutableStateOf(TextRange.Zero) }
     var tagSelection by remember { mutableStateOf(TextRange.Zero) }
+    var walletMenuExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.expenseAmountInput) {
         amountSelection = if (state.expenseAmountInput.isEmpty()) {
@@ -141,6 +148,72 @@ fun QuickExpenseScreen(
                 .padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Subtle clickable wallet dropdown (no swipe gesture, no "Recording in #N")
+            Box {
+                Row(
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { walletMenuExpanded = true }
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = "${state.activeAccount.name} (${state.activeAccount.shortName})",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (accounts.size > 1) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Select wallet",
+                            tint = TextMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                DropdownMenu(
+                    expanded = walletMenuExpanded,
+                    onDismissRequest = { walletMenuExpanded = false },
+                    containerColor = DarkCardSurface
+                ) {
+                    accounts.forEach { acc ->
+                        val isSelected = acc.id == state.activeAccount.id
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "${acc.name} (${acc.shortName})",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = if (isSelected) AccentBlueText else TextWhite
+                                )
+                            },
+                            trailingIcon = if (isSelected) {
+                                {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = null,
+                                        tint = AccentBlueText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            } else {
+                                null
+                            },
+                            onClick = {
+                                onSelectAccount(acc.id)
+                                walletMenuExpanded = false
+                            }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             // Borderless centered Rupees amount input
             Row(
                 horizontalArrangement = Arrangement.Center,

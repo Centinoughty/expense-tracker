@@ -36,7 +36,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -50,17 +49,20 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.expensetracker.app.data.BiometricAuthHelper
 import com.expensetracker.app.data.BudgetNotificationHelper
 import com.expensetracker.app.data.DatabaseBackupExporter
 import com.expensetracker.app.data.ProfileImageStorage
+import com.expensetracker.app.ui.screens.AppLockScreen
 import com.expensetracker.app.ui.screens.DetailsHubScreen
 import com.expensetracker.app.ui.screens.QuickExpenseScreen
 import com.expensetracker.app.ui.state.DetailsTab
 import com.expensetracker.app.ui.state.MainViewModel
-import com.expensetracker.app.ui.state.SettingsSubPage
+import com.expensetracker.app.ui.state.ProfileSubPage
 import com.expensetracker.app.ui.theme.DarkCardSurface
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 import com.expensetracker.app.ui.theme.TextWhite
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -84,17 +86,44 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onStart() {
+        super.onStart()
+        viewModel.checkInactivityAndLock()
+    }
+
+    override fun onUserInteraction() {
+        super.onUserInteraction()
+        viewModel.recordUserActivity()
+    }
 }
 
 @Composable
 private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
-    var showDetailsView by rememberSaveable { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val activity = context as? Activity
     val focusManager = LocalFocusManager.current
     val view = LocalView.current
+    val isBiometricAvailable = remember(context) { BiometricAuthHelper.isBiometricAvailable(context) }
+
+    fun promptBiometricUnlock() {
+        val hostActivity = activity ?: return
+        BiometricAuthHelper.authenticate(
+            activity = hostActivity,
+            title = "Unlock Expense Tracker",
+            subtitle = "Confirm your fingerprint to continue",
+            negativeLabel = if (state.isPinEnabled) "Use PIN" else "Cancel",
+            onSuccess = viewModel::unlockWithBiometric,
+            onNegativeOrError = { err ->
+                if (!err.isNullOrBlank()) {
+                    viewModel.notifyMessage(err)
+                }
+            }
+        )
+    }
 
     val profilePhotoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
@@ -199,13 +228,33 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
         }
     }
 
-    BackHandler(enabled = showDetailsView) {
-        if (state.selectedDetailsTab == DetailsTab.SETTINGS &&
-            state.settingsSubPage != SettingsSubPage.MENU
+    LaunchedEffect(viewModel) {
+        viewModel.recurringReminders.collectLatest { reminders ->
+            val currency = viewModel.uiState.value.userSettings.currencySymbol
+            val posted = BudgetNotificationHelper.showRecurringReminders(context, reminders, currency)
+            if (!posted && reminders.isNotEmpty()) {
+                val first = reminders.first()
+                snackbarHostState.showSnackbar("Recurring reminder tomorrow: ${first.title}")
+            }
+        }
+    }
+
+    LaunchedEffect(state.isAppLocked) {
+        if (!state.isAppLocked) {
+            while (true) {
+                delay(15_000L)
+                viewModel.checkInactivityAndLock()
+            }
+        }
+    }
+
+    BackHandler(enabled = state.showDetailsView) {
+        if (state.selectedDetailsTab == DetailsTab.PROFILE &&
+            state.profileSubPage != ProfileSubPage.MENU
         ) {
-            viewModel.openSettingsSubPage(SettingsSubPage.MENU)
+            viewModel.openProfileSubPage(ProfileSubPage.MENU)
         } else {
-            showDetailsView = false
+            viewModel.setShowDetailsView(false)
         }
     }
 
@@ -219,9 +268,21 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
             )
         }
     ) { _ ->
+        if (state.isAppLocked) {
+            AppLockScreen(
+                isPinEnabled = state.isPinEnabled,
+                isBiometricEnabled = state.isBiometricEnabled,
+                errorMessage = state.lockError,
+                onPinSubmitted = viewModel::unlockWithPin,
+                onClearError = viewModel::clearLockError,
+                onTriggerBiometric = ::promptBiometricUnlock
+            )
+            return@Scaffold
+        }
+
         Box(modifier = Modifier.fillMaxSize()) {
             Crossfade(
-                targetState = showDetailsView,
+                targetState = state.showDetailsView,
                 animationSpec = tween(durationMillis = 180),
                 label = "viewFlip"
             ) { isDetails ->
@@ -230,12 +291,14 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         state = state,
                         onAmountChanged = viewModel::onExpenseAmountChanged,
                         onTagChanged = viewModel::onExpenseTagChanged,
-                        onSubmitExpense = viewModel::submitExpense
+                        onSubmitExpense = viewModel::submitExpense,
+                        onSelectAccount = viewModel::selectQuickAccount
                     )
                 } else {
                     DetailsHubScreen(
                         state = state,
                         hasNotificationPermission = hasNotificationPermission,
+                        isBiometricAvailable = isBiometricAvailable,
                         onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
                         onSelectTab = viewModel::selectDetailsTab,
                         onTransactionFilterSelected = viewModel::onTransactionFilterSelected,
@@ -246,7 +309,13 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         onLoadMoreTransactions = viewModel::loadNextTransactionsPage,
                         onIncomeAmountChanged = viewModel::onIncomeAmountChanged,
                         onIncomeSourceChanged = viewModel::onIncomeSourceChanged,
-                        onSubmitIncome = viewModel::submitIncome,
+                        onClearIncomeForm = viewModel::clearIncomeForm,
+                        onSubmitIncomeToAccount = { accountId, onSuccess ->
+                            viewModel.submitIncome(accountId = accountId, onSuccess = onSuccess)
+                        },
+                        onTransferBetweenWallets = viewModel::transferBetweenWallets,
+                        onClearMoneyError = viewModel::clearMoneyError,
+                        onShowMessage = viewModel::notifyMessage,
                         onSelectAnalyticsPeriod = viewModel::selectAnalyticsPeriod,
                         onStepAnalyticsPeriod = viewModel::stepAnalyticsPeriod,
                         onSelectAnalyticsViewMode = viewModel::selectAnalyticsViewMode,
@@ -254,11 +323,11 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                             requestNotificationPermissionIfNeeded()
                             viewModel.openBudgetManagement()
                         },
-                        onOpenSettingsSubPage = { subPage ->
-                            if (subPage == SettingsSubPage.BUDGETS) {
+                        onOpenProfileSubPage = { subPage ->
+                            if (subPage == ProfileSubPage.BUDGETS || subPage == ProfileSubPage.RECURRING) {
                                 requestNotificationPermissionIfNeeded()
                             }
-                            viewModel.openSettingsSubPage(subPage)
+                            viewModel.openProfileSubPage(subPage)
                         },
                         onNameChanged = viewModel::onNameDraftChanged,
                         onPhoneChanged = viewModel::onPhoneDraftChanged,
@@ -273,6 +342,24 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                             viewModel.onProfileImageUpdated("", "Profile photo removed")
                         },
                         onSaveProfile = viewModel::saveUserProfile,
+                        onAddAccount = viewModel::addAccount,
+                        onEditAccount = viewModel::updateAccount,
+                        onSetDefaultAccount = viewModel::setDefaultAccount,
+                        onMoveAccount = viewModel::moveAccount,
+                        onDeleteAccount = viewModel::deleteAccount,
+                        onAddRecurring = { title, type, rawAmount, interval, count, startDate, accountId ->
+                            requestNotificationPermissionIfNeeded()
+                            viewModel.addRecurringTransaction(
+                                title = title,
+                                type = type,
+                                rawAmount = rawAmount,
+                                interval = interval,
+                                intervalCount = count,
+                                startDate = startDate,
+                                accountId = accountId
+                            )
+                        },
+                        onDeleteRecurring = viewModel::deleteRecurringTransaction,
                         onSelectCategoryTab = viewModel::selectCategoryManagementTab,
                         onAddCategory = viewModel::addCategory,
                         onEditCategory = viewModel::updateCategory,
@@ -282,6 +369,37 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                             viewModel.saveMonthlyBudget(catName, limit)
                         },
                         onDeleteBudget = viewModel::deleteBudget,
+                        onVerifyCurrentPin = viewModel::verifyCurrentPin,
+                        onSetSecurityPin = viewModel::setSecurityPin,
+                        onRemoveSecurityPin = viewModel::removeSecurityPin,
+                        onRequestBiometricToggle = { enable ->
+                            if (!enable) {
+                                viewModel.setBiometricEnabled(false)
+                            } else {
+                                val hostActivity = activity
+                                if (hostActivity == null || !isBiometricAvailable) {
+                                    viewModel.notifyMessage("Biometric authentication is not available")
+                                } else {
+                                    BiometricAuthHelper.authenticate(
+                                        activity = hostActivity,
+                                        title = "Enable Fingerprint Unlock",
+                                        subtitle = "Verify your fingerprint to turn on app lock",
+                                        negativeLabel = "Cancel",
+                                        onSuccess = { viewModel.setBiometricEnabled(true) },
+                                        onNegativeOrError = { err ->
+                                            if (!err.isNullOrBlank()) viewModel.notifyMessage(err)
+                                        }
+                                    )
+                                }
+                            }
+                        },
+                        onDeleteAllAppData = {
+                            viewModel.deleteAllAppData(
+                                onBeforeReset = {
+                                    ProfileImageStorage.deleteProfileImage(state.profileImageDraft)
+                                }
+                            )
+                        },
                         onExportBackup = ::triggerBackupExport
                     )
                 }
@@ -291,7 +409,7 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
             IconButton(
                 onClick = {
                     focusManager.clearFocus()
-                    showDetailsView = !showDetailsView
+                    viewModel.toggleShowDetailsView()
                 },
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -299,7 +417,7 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                     .padding(top = 8.dp, end = 16.dp)
                     .size(48.dp)
                     .semantics {
-                        contentDescription = if (showDetailsView) {
+                        contentDescription = if (state.showDetailsView) {
                             "Switch to quick expense view"
                         } else {
                             "Switch to details view"

@@ -2,12 +2,14 @@ package com.expensetracker.app.ui.state
 
 import com.expensetracker.core.analytics.AnalyticsCalculator
 import com.expensetracker.core.analytics.PeriodRangeCalculator
+import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.AnalyticsSummary
 import com.expensetracker.core.model.Budget
 import com.expensetracker.core.model.BudgetProgress
 import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.LocalDatabaseInfo
+import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionType
@@ -17,25 +19,29 @@ import java.time.LocalDate
 enum class DetailsTab(val title: String, val navLabel: String) {
     MONEY("Money", "Money"),
     ANALYTICS("Analytics", "Analytics"),
-    SETTINGS("Settings", "Settings")
+    PROFILE("Profile", "Profile")
 }
 
 enum class TransactionFilter(val label: String, val type: TransactionType?) {
     ALL("All", null),
     EXPENSE("Expenses", TransactionType.EXPENSE),
-    INCOME("Income", TransactionType.INCOME)
+    INCOME("Income", TransactionType.INCOME),
+    TRANSFER("Transfers", TransactionType.TRANSFER)
 }
 
 enum class AnalyticsViewMode(val label: String) {
     EXPENSE("Expense"),
-    INCOME("Income")
+    INCOME("Income"),
+    TRANSFERS("Transfers")
 }
 
-enum class SettingsSubPage(val title: String) {
-    MENU("Settings"),
-    PROFILE("Profile"),
+enum class ProfileSubPage(val title: String) {
+    MENU("Profile"),
+    ACCOUNTS("Manage Accounts"),
+    RECURRING("Recurring"),
     CATEGORIES("Categories"),
     BUDGETS("Budgets"),
+    SECURITY("Security"),
     DATABASE("Database")
 }
 
@@ -84,8 +90,24 @@ data class MainUiState(
     val budgetProgressList: List<BudgetProgress> = emptyList(),
     val budgetError: String? = null,
 
-    // Profile & local DB info (View 2 - Tab 4)
-    val settingsSubPage: SettingsSubPage = SettingsSubPage.MENU,
+    // Wallets / Accounts
+    val accounts: List<Account> = emptyList(),
+    val selectedQuickAccountId: Long? = null,
+    val accountError: String? = null,
+    val moneyError: String? = null,
+
+    // Recurring transactions
+    val recurringTransactions: List<RecurringTransaction> = emptyList(),
+    val recurringError: String? = null,
+
+    // Security & App Lock
+    val isPinEnabled: Boolean = false,
+    val isBiometricEnabled: Boolean = false,
+    val isAppLocked: Boolean = false,
+    val lockError: String? = null,
+
+    // Profile & local DB info (View 2 - Tab 3)
+    val profileSubPage: ProfileSubPage = ProfileSubPage.MENU,
     val userSettings: UserSettings = UserSettings(),
     val nameDraft: String = "",
     val phoneDraft: String = "",
@@ -96,9 +118,16 @@ data class MainUiState(
     val databaseInfo: LocalDatabaseInfo = LocalDatabaseInfo(),
     val isExportingBackup: Boolean = false,
 
-    // Navigation inside View 2 (default Money)
+    // Navigation between Quick Expense (View 1) and Details (View 2, default Money)
+    val showDetailsView: Boolean = false,
     val selectedDetailsTab: DetailsTab = DetailsTab.MONEY
 ) {
+    val activeAccount: Account
+        get() = selectedQuickAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
+            ?: accounts.firstOrNull { it.isDefault }
+            ?: accounts.firstOrNull()
+            ?: Account(id = 1L, serialNumber = 1, name = "Main", shortName = "MN", isDefault = true)
+
     val tagSuggestions: List<String>
         get() = AnalyticsCalculator.filterTagSuggestions(
             availableTags = expenseCategories.map { it.name },

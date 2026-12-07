@@ -16,7 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.BarChart
-import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -37,7 +37,7 @@ import androidx.compose.ui.unit.dp
 import com.expensetracker.app.ui.state.AnalyticsViewMode
 import com.expensetracker.app.ui.state.DetailsTab
 import com.expensetracker.app.ui.state.MainUiState
-import com.expensetracker.app.ui.state.SettingsSubPage
+import com.expensetracker.app.ui.state.ProfileSubPage
 import com.expensetracker.app.ui.state.TransactionFilter
 import com.expensetracker.app.ui.theme.AccentBlue
 import com.expensetracker.app.ui.theme.AccentBlueSoft
@@ -46,6 +46,7 @@ import com.expensetracker.app.ui.theme.BorderSubtle
 import com.expensetracker.app.ui.theme.TextMuted
 import com.expensetracker.app.ui.theme.TextWhite
 import com.expensetracker.core.model.DateFilterPreset
+import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionType
@@ -56,6 +57,7 @@ import java.time.LocalDate
 fun DetailsHubScreen(
     state: MainUiState,
     hasNotificationPermission: Boolean,
+    isBiometricAvailable: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onSelectTab: (DetailsTab) -> Unit,
     // Transactions callbacks
@@ -65,36 +67,52 @@ fun DetailsHubScreen(
     onCustomDateRangeSelected: (LocalDate, LocalDate) -> Unit,
     onDeleteTransaction: (Transaction) -> Unit,
     onLoadMoreTransactions: () -> Unit,
-    // Add income callbacks
+    // Wallets / Money & Transfer callbacks
     onIncomeAmountChanged: (String) -> Unit,
     onIncomeSourceChanged: (String) -> Unit,
-    onSubmitIncome: () -> Unit,
+    onClearIncomeForm: () -> Unit,
+    onSubmitIncomeToAccount: (Long, () -> Unit) -> Unit,
+    onTransferBetweenWallets: (Long, Long, String, String?, () -> Unit) -> Unit,
+    onClearMoneyError: () -> Unit,
+    onShowMessage: (String) -> Unit,
     // Analytics callbacks
     onSelectAnalyticsPeriod: (StatsPeriod) -> Unit,
     onStepAnalyticsPeriod: (Int) -> Unit,
     onSelectAnalyticsViewMode: (AnalyticsViewMode) -> Unit,
     onOpenBudgetManagement: () -> Unit,
-    // Settings callbacks
-    onOpenSettingsSubPage: (SettingsSubPage) -> Unit,
+    // Profile & management callbacks
+    onOpenProfileSubPage: (ProfileSubPage) -> Unit,
     onNameChanged: (String) -> Unit,
     onPhoneChanged: (String) -> Unit,
     onCurrencyChanged: (String) -> Unit,
     onPickProfileImage: () -> Unit,
     onRemoveProfileImage: () -> Unit,
     onSaveProfile: () -> Unit,
+    onAddAccount: (String, String) -> Unit,
+    onEditAccount: (Long, String, String) -> Unit,
+    onSetDefaultAccount: (Long) -> Unit,
+    onMoveAccount: (Long, Int) -> Unit,
+    onDeleteAccount: (Long) -> Unit,
+    onAddRecurring: (String, TransactionType, String, RecurrenceInterval, Int, LocalDate, Long) -> Unit,
+    onDeleteRecurring: (Long) -> Unit,
     onSelectCategoryTab: (TransactionType) -> Unit,
     onAddCategory: (String, TransactionType) -> Unit,
     onEditCategory: (Long, String) -> Unit,
     onDeleteCategory: (Long) -> Unit,
     onSaveMonthlyBudget: (String?, String) -> Unit,
     onDeleteBudget: (Long) -> Unit,
+    onVerifyCurrentPin: (String) -> Boolean,
+    onSetSecurityPin: (String) -> Unit,
+    onRemoveSecurityPin: () -> Unit,
+    onRequestBiometricToggle: (Boolean) -> Unit,
+    onDeleteAllAppData: () -> Unit,
     onExportBackup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val isInSettingsSubPage = state.selectedDetailsTab == DetailsTab.SETTINGS &&
-        state.settingsSubPage != SettingsSubPage.MENU
-    val topBarTitle = if (isInSettingsSubPage) {
-        "${DetailsTab.SETTINGS.title} · ${state.settingsSubPage.title}"
+    val isInProfileSubPage = state.selectedDetailsTab == DetailsTab.PROFILE &&
+        state.profileSubPage != ProfileSubPage.MENU
+    val topBarTitle = if (isInProfileSubPage) {
+        "${DetailsTab.PROFILE.title} · ${state.profileSubPage.title}"
     } else {
         state.selectedDetailsTab.title
     }
@@ -110,14 +128,14 @@ fun DetailsHubScreen(
             Column {
                 TopAppBar(
                     navigationIcon = {
-                        if (isInSettingsSubPage) {
+                        if (isInProfileSubPage) {
                             IconButton(
-                                onClick = { onOpenSettingsSubPage(SettingsSubPage.MENU) },
+                                onClick = { onOpenProfileSubPage(ProfileSubPage.MENU) },
                                 modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Back to Settings",
+                                    contentDescription = "Back to Profile",
                                     tint = TextWhite
                                 )
                             }
@@ -190,7 +208,11 @@ fun DetailsHubScreen(
                     state = state,
                     onIncomeAmountChanged = onIncomeAmountChanged,
                     onIncomeSourceChanged = onIncomeSourceChanged,
-                    onSubmitIncome = onSubmitIncome,
+                    onClearIncomeForm = onClearIncomeForm,
+                    onSubmitIncomeToAccount = onSubmitIncomeToAccount,
+                    onTransferBetweenWallets = onTransferBetweenWallets,
+                    onClearMoneyError = onClearMoneyError,
+                    onShowMessage = onShowMessage,
                     onFilterSelected = onTransactionFilterSelected,
                     onSearchQueryChanged = onTransactionSearchQueryChanged,
                     onDateFilterPresetSelected = onDateFilterPresetSelected,
@@ -207,23 +229,36 @@ fun DetailsHubScreen(
                     onOpenBudgetManagement = onOpenBudgetManagement
                 )
 
-                DetailsTab.SETTINGS -> SettingsPage(
+                DetailsTab.PROFILE -> ProfilePage(
                     state = state,
                     hasNotificationPermission = hasNotificationPermission,
+                    isBiometricAvailable = isBiometricAvailable,
                     onRequestNotificationPermission = onRequestNotificationPermission,
-                    onOpenSubPage = onOpenSettingsSubPage,
+                    onOpenSubPage = onOpenProfileSubPage,
                     onNameChanged = onNameChanged,
                     onPhoneChanged = onPhoneChanged,
                     onCurrencyChanged = onCurrencyChanged,
                     onPickProfileImage = onPickProfileImage,
                     onRemoveProfileImage = onRemoveProfileImage,
                     onSaveProfile = onSaveProfile,
+                    onAddAccount = onAddAccount,
+                    onEditAccount = onEditAccount,
+                    onSetDefaultAccount = onSetDefaultAccount,
+                    onMoveAccount = onMoveAccount,
+                    onDeleteAccount = onDeleteAccount,
+                    onAddRecurring = onAddRecurring,
+                    onDeleteRecurring = onDeleteRecurring,
                     onSelectCategoryTab = onSelectCategoryTab,
                     onAddCategory = onAddCategory,
                     onEditCategory = onEditCategory,
                     onDeleteCategory = onDeleteCategory,
                     onSaveMonthlyBudget = onSaveMonthlyBudget,
                     onDeleteBudget = onDeleteBudget,
+                    onVerifyCurrentPin = onVerifyCurrentPin,
+                    onSetSecurityPin = onSetSecurityPin,
+                    onRemoveSecurityPin = onRemoveSecurityPin,
+                    onRequestBiometricToggle = onRequestBiometricToggle,
+                    onDeleteAllAppData = onDeleteAllAppData,
                     onExportBackup = onExportBackup
                 )
             }
@@ -234,5 +269,5 @@ fun DetailsHubScreen(
 private fun tabIcon(tab: DetailsTab): ImageVector = when (tab) {
     DetailsTab.MONEY -> Icons.Rounded.AccountBalanceWallet
     DetailsTab.ANALYTICS -> Icons.Rounded.BarChart
-    DetailsTab.SETTINGS -> Icons.Rounded.Settings
+    DetailsTab.PROFILE -> Icons.Rounded.Person
 }
