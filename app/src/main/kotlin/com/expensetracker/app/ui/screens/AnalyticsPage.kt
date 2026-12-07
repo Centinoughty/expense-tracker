@@ -8,19 +8,18 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -34,7 +33,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.expensetracker.app.ui.components.BreakdownDonutChart
@@ -42,26 +40,15 @@ import com.expensetracker.app.ui.components.CategoryBreakdownRow
 import com.expensetracker.app.ui.components.formatCurrency
 import com.expensetracker.app.ui.state.AnalyticsViewMode
 import com.expensetracker.app.ui.state.MainUiState
-import com.expensetracker.app.ui.theme.ActionBlueBright
-import com.expensetracker.app.ui.theme.ActionBlueContainer
-import com.expensetracker.app.ui.theme.ActionBlueOnContainer
-import com.expensetracker.app.ui.theme.ChartPalette
+import com.expensetracker.app.ui.theme.AccentBlue
+import com.expensetracker.app.ui.theme.AccentBlueSoft
+import com.expensetracker.app.ui.theme.AccentBlueText
+import com.expensetracker.app.ui.theme.BorderSubtle
 import com.expensetracker.app.ui.theme.DarkCardSurface
-import com.expensetracker.app.ui.theme.DarkOutline
-import com.expensetracker.app.ui.theme.DarkSurfaceElevated
-import com.expensetracker.app.ui.theme.ExpenseCoral
-import com.expensetracker.app.ui.theme.IncomeEmerald
-import com.expensetracker.app.ui.theme.IncomeEmeraldSoft
+import com.expensetracker.app.ui.theme.MonochromeAccentPalette
+import com.expensetracker.app.ui.theme.TextMuted
+import com.expensetracker.app.ui.theme.TextWhite
 import com.expensetracker.core.model.StatsPeriod
-
-private val INCOME_PALETTE = listOf(
-    Color(0xFF34D399),
-    Color(0xFF22D3EE),
-    Color(0xFF3B82F6),
-    Color(0xFFA78BFA),
-    Color(0xFFFBBF24),
-    Color(0xFF94A3B8)
-)
 
 @Composable
 fun AnalyticsPage(
@@ -69,6 +56,7 @@ fun AnalyticsPage(
     onSelectPeriod: (StatsPeriod) -> Unit,
     onStepPeriod: (Int) -> Unit,
     onSelectViewMode: (AnalyticsViewMode) -> Unit,
+    onOpenBudgetManagement: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val analytics = state.analytics
@@ -78,17 +66,17 @@ fun AnalyticsPage(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         if (state.isLoadingAnalytics) {
             LinearProgressIndicator(
                 modifier = Modifier.fillMaxWidth(),
-                color = ActionBlueBright
+                color = AccentBlue
             )
         }
 
-        // Daily / Weekly / Monthly (default) / Yearly Selector
+        // Daily / Weekly / Monthly (default) / Yearly Selector (min 44dp touch height)
         PeriodSelectorBar(
             selected = state.analyticsPeriod,
             onSelect = onSelectPeriod
@@ -97,9 +85,9 @@ fun AnalyticsPage(
         // Period Navigation (< December 2026 >)
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
             color = DarkCardSurface,
-            border = BorderStroke(1.dp, DarkOutline)
+            border = BorderStroke(1.dp, BorderSubtle)
         ) {
             Row(
                 modifier = Modifier
@@ -108,48 +96,53 @@ fun AnalyticsPage(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                IconButton(onClick = { onStepPeriod(-1) }) {
+                IconButton(
+                    onClick = { onStepPeriod(-1) },
+                    modifier = Modifier.size(48.dp)
+                ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                         contentDescription = "Previous period",
-                        tint = Color.White
+                        tint = TextWhite
                     )
                 }
                 Text(
                     text = state.analyticsPeriodLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextWhite,
                     textAlign = TextAlign.Center
                 )
                 IconButton(
                     onClick = { onStepPeriod(1) },
-                    enabled = state.analyticsPeriodOffset < 0
+                    enabled = state.analyticsPeriodOffset < 0,
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = "Next period",
                         tint = if (state.analyticsPeriodOffset < 0) {
-                            Color.White
+                            TextWhite
                         } else {
-                            Color.White.copy(alpha = 0.25f)
+                            TextMuted.copy(alpha = 0.35f)
                         }
                     )
                 }
             }
         }
 
-        // Two Views Toggle: Expense vs Income
+        // Expense / Income Toggle (single accent color, min 44dp touch height)
         ViewModeSegmentedToggle(
             selectedMode = state.analyticsViewMode,
             onSelect = onSelectViewMode
         )
 
-        // Period Cash Flow Overview Card
+        // Minimal Period Summary Card (1px border, zero shadow)
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(18.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-            border = BorderStroke(1.dp, DarkOutline)
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Row(
                 modifier = Modifier
@@ -157,43 +150,51 @@ fun AnalyticsPage(
                     .padding(16.dp),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
-                    Text(
-                        text = "Income",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = formatCurrency(analytics.totalIncome, currency),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = IncomeEmerald
-                    )
-                }
-                Column {
-                    Text(
-                        text = "Expenses",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = formatCurrency(analytics.totalExpenses, currency),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = ExpenseCoral
-                    )
-                }
-                Column {
-                    Text(
-                        text = "Balance",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = formatCurrency(analytics.netBalance, currency),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = if (analytics.netBalance.signum() >= 0) IncomeEmerald else ExpenseCoral
+                SummaryStatCell("Income", formatCurrency(analytics.totalIncome, currency))
+                SummaryStatCell("Expenses", formatCurrency(analytics.totalExpenses, currency))
+                SummaryStatCell("Balance", formatCurrency(analytics.netBalance, currency))
+            }
+        }
+
+        // Direct link to Budget Management
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onOpenBudgetManagement),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Budget Management",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = AccentBlueText
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (state.budgets.isNotEmpty()) {
+                        Text(
+                            text = "${state.budgets.size} active",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = "Open Budget Management",
+                        tint = AccentBlueText
                     )
                 }
             }
@@ -203,7 +204,6 @@ fun AnalyticsPage(
         val categories = if (isExpenseMode) analytics.spendingByTag else analytics.incomeBySource
         val topItem = if (isExpenseMode) analytics.topSpendingCategory else analytics.topIncomeSource
         val totalForMode = if (isExpenseMode) analytics.totalExpenses else analytics.totalIncome
-        val palette = if (isExpenseMode) ChartPalette else INCOME_PALETTE
 
         if (categories.isEmpty()) {
             Box(
@@ -215,78 +215,65 @@ fun AnalyticsPage(
                 Text(
                     text = "No transactions yet",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = TextMuted
                 )
             }
         } else {
-            // Spotlight Card
-            val cardBg = if (isExpenseMode) ActionBlueContainer else IncomeEmeraldSoft
-            val accentColor = if (isExpenseMode) ActionBlueOnContainer else IncomeEmerald
-            val borderColor = if (isExpenseMode) ActionBlueBright.copy(alpha = 0.3f) else IncomeEmerald.copy(alpha = 0.3f)
-            val spotlightTitle = if (isExpenseMode) {
-                "Most Spent On (${state.analyticsPeriod.label})"
-            } else {
-                "Top Income Source (${state.analyticsPeriod.label})"
-            }
-
+            // Spotlight Card (1px border, strict two-size typography)
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = cardBg),
-                border = BorderStroke(1.dp, borderColor)
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+                border = BorderStroke(1.dp, BorderSubtle),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
-                Column(modifier = Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.TrendingUp,
-                            contentDescription = null,
-                            tint = accentColor,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = spotlightTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = accentColor
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = if (isExpenseMode) {
+                            "Most Spent On (${state.analyticsPeriod.label})"
+                        } else {
+                            "Top Income Source (${state.analyticsPeriod.label})"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
 
                     topItem?.let { top ->
                         Text(
                             text = top.label,
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextWhite
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "${formatCurrency(top.totalAmount, currency)} (${String.format("%.1f", top.percentageOfTotal)}% · ${top.transactionCount} entries)",
+                            text = "${formatCurrency(top.totalAmount, currency)} · ${String.format("%.1f", top.percentageOfTotal)}% (${top.transactionCount})",
                             style = MaterialTheme.typography.bodyLarge,
-                            color = accentColor.copy(alpha = 0.9f)
+                            color = TextMuted
                         )
                     }
                 }
             }
 
-            // Donut Chart & Ranked Breakdown
+            // Monochromatic Breakdown Card
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(22.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-                border = BorderStroke(1.dp, DarkOutline)
+                border = BorderStroke(1.dp, BorderSubtle),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Text(
-                        text = if (isExpenseMode) "Where Expenses Go" else "Income by Source",
+                        text = if (isExpenseMode) "Expense Breakdown" else "Income Breakdown",
                         style = MaterialTheme.typography.titleLarge,
-                        color = Color.White
+                        color = TextWhite
                     )
 
                     Box(
@@ -296,9 +283,9 @@ fun AnalyticsPage(
                         BreakdownDonutChart(
                             categories = categories,
                             totalAmount = totalForMode,
-                            centerLabel = if (isExpenseMode) "Total Spent" else "Total Income",
+                            centerLabel = if (isExpenseMode) "Spent" else "Income",
                             currencySymbol = currency,
-                            palette = palette
+                            palette = MonochromeAccentPalette
                         )
                     }
 
@@ -308,7 +295,7 @@ fun AnalyticsPage(
                                 item = item,
                                 colorIndex = index,
                                 currencySymbol = currency,
-                                palette = palette
+                                palette = MonochromeAccentPalette
                             )
                         }
                     }
@@ -319,15 +306,34 @@ fun AnalyticsPage(
 }
 
 @Composable
+private fun SummaryStatCell(
+    label: String,
+    value: String
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextMuted
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.labelLarge,
+            color = TextWhite
+        )
+    }
+}
+
+@Composable
 private fun PeriodSelectorBar(
     selected: StatsPeriod,
     onSelect: (StatsPeriod) -> Unit
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         color = DarkCardSurface,
-        border = BorderStroke(1.dp, DarkOutline)
+        border = BorderStroke(1.dp, BorderSubtle)
     ) {
         Row(
             modifier = Modifier
@@ -340,17 +346,16 @@ private fun PeriodSelectorBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) ActionBlueBright else Color.Transparent)
-                        .clickable { onSelect(period) }
-                        .padding(vertical = 8.dp),
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) AccentBlue else Color.Transparent)
+                        .clickable { onSelect(period) },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = period.label,
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        color = if (isSelected) TextWhite else TextMuted
                     )
                 }
             }
@@ -365,8 +370,9 @@ private fun ViewModeSegmentedToggle(
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = DarkSurfaceElevated
+        shape = RoundedCornerShape(16.dp),
+        color = DarkCardSurface,
+        border = BorderStroke(1.dp, BorderSubtle)
     ) {
         Row(
             modifier = Modifier
@@ -376,21 +382,19 @@ private fun ViewModeSegmentedToggle(
         ) {
             AnalyticsViewMode.entries.forEach { mode ->
                 val isSelected = selectedMode == mode
-                val activeColor = if (mode == AnalyticsViewMode.EXPENSE) ExpenseCoral else IncomeEmerald
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(if (isSelected) activeColor.copy(alpha = 0.18f) else Color.Transparent)
-                        .clickable { onSelect(mode) }
-                        .padding(vertical = 9.dp),
+                        .defaultMinSize(minHeight = 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (isSelected) AccentBlueSoft else Color.Transparent)
+                        .clickable { onSelect(mode) },
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = mode.label,
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (isSelected) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        color = if (isSelected) TextWhite else TextMuted
                     )
                 }
             }

@@ -3,6 +3,7 @@ package com.expensetracker.app.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
@@ -10,17 +11,17 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -31,19 +32,20 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.expensetracker.app.ui.state.AnalyticsViewMode
 import com.expensetracker.app.ui.state.DetailsTab
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.state.SettingsSubPage
 import com.expensetracker.app.ui.state.TransactionFilter
-import com.expensetracker.app.ui.theme.ActionBlueBright
-import com.expensetracker.app.ui.theme.ActionBlueContainer
-import com.expensetracker.app.ui.theme.DarkOutline
+import com.expensetracker.app.ui.theme.AccentBlue
+import com.expensetracker.app.ui.theme.AccentBlueSoft
+import com.expensetracker.app.ui.theme.BlackCanvas
+import com.expensetracker.app.ui.theme.BorderSubtle
+import com.expensetracker.app.ui.theme.TextMuted
+import com.expensetracker.app.ui.theme.TextWhite
 import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
@@ -57,14 +59,12 @@ fun DetailsHubScreen(
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onSelectTab: (DetailsTab) -> Unit,
-    onFlipToQuickAdd: () -> Unit,
     // Transactions callbacks
     onTransactionFilterSelected: (TransactionFilter) -> Unit,
     onTransactionSearchQueryChanged: (String) -> Unit,
     onDateFilterPresetSelected: (DateFilterPreset) -> Unit,
     onCustomDateRangeSelected: (LocalDate, LocalDate) -> Unit,
     onDeleteTransaction: (Transaction) -> Unit,
-    onRefreshTransactions: () -> Unit,
     onLoadMoreTransactions: () -> Unit,
     // Add income callbacks
     onIncomeAmountChanged: (String) -> Unit,
@@ -74,11 +74,14 @@ fun DetailsHubScreen(
     onSelectAnalyticsPeriod: (StatsPeriod) -> Unit,
     onStepAnalyticsPeriod: (Int) -> Unit,
     onSelectAnalyticsViewMode: (AnalyticsViewMode) -> Unit,
+    onOpenBudgetManagement: () -> Unit,
     // Settings callbacks
     onOpenSettingsSubPage: (SettingsSubPage) -> Unit,
     onNameChanged: (String) -> Unit,
     onPhoneChanged: (String) -> Unit,
     onCurrencyChanged: (String) -> Unit,
+    onPickProfileImage: () -> Unit,
+    onRemoveProfileImage: () -> Unit,
     onSaveProfile: () -> Unit,
     onSelectCategoryTab: (TransactionType) -> Unit,
     onAddCategory: (String, TransactionType) -> Unit,
@@ -89,59 +92,62 @@ fun DetailsHubScreen(
     onExportBackup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isInSettingsSubPage = state.selectedDetailsTab == DetailsTab.SETTINGS &&
+        state.settingsSubPage != SettingsSubPage.MENU
+    val topBarTitle = if (isInSettingsSubPage) {
+        "${DetailsTab.SETTINGS.title} · ${state.settingsSubPage.title}"
+    } else {
+        state.selectedDetailsTab.title
+    }
+
     Scaffold(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(BlackCanvas)
             .statusBarsPadding()
             .navigationBarsPadding(),
-        containerColor = Color.Black,
+        containerColor = BlackCanvas,
         topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = state.selectedDetailsTab.title,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = Color.White
-                        )
-                        if (state.userSettings.userName.isNotBlank()) {
-                            Text(
-                                text = state.userSettings.userName,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+            Column {
+                TopAppBar(
+                    navigationIcon = {
+                        if (isInSettingsSubPage) {
+                            IconButton(
+                                onClick = { onOpenSettingsSubPage(SettingsSubPage.MENU) },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back to Settings",
+                                    tint = TextWhite
+                                )
+                            }
                         }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = onFlipToQuickAdd,
-                        modifier = Modifier
-                            .padding(end = 8.dp)
-                            .size(40.dp)
-                            .semantics { contentDescription = "Switch to quick expense view" },
-                        colors = IconButtonDefaults.iconButtonColors(
-                            containerColor = Color(0xFF141418),
-                            contentColor = Color.White.copy(alpha = 0.85f)
+                    },
+                    title = {
+                        Text(
+                            text = topBarTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = TextWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SwapHoriz,
-                            contentDescription = "Flip view",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Color.Black
+                    },
+                    actions = {
+                        // Reserve exact space for the pinned flip button rendered in ExpenseTrackerRoot
+                        Spacer(modifier = Modifier.width(64.dp))
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = BlackCanvas
+                    )
                 )
-            )
+                HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
+            }
         },
         bottomBar = {
             Column {
-                HorizontalDivider(color = DarkOutline, thickness = 0.75.dp)
-                NavigationBar(containerColor = Color(0xFF0A0A0C)) {
+                HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
+                NavigationBar(containerColor = BlackCanvas) {
                     DetailsTab.entries.forEach { tab ->
                         val selected = state.selectedDetailsTab == tab
                         NavigationBarItem(
@@ -153,13 +159,18 @@ fun DetailsHubScreen(
                                     contentDescription = tab.title
                                 )
                             },
-                            label = { Text(tab.navLabel) },
+                            label = {
+                                Text(
+                                    text = tab.navLabel,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                            },
                             colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = ActionBlueBright,
-                                selectedTextColor = Color.White,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                indicatorColor = ActionBlueContainer
+                                selectedIconColor = AccentBlue,
+                                selectedTextColor = TextWhite,
+                                unselectedIconColor = TextMuted,
+                                unselectedTextColor = TextMuted,
+                                indicatorColor = AccentBlueSoft
                             )
                         )
                     }
@@ -170,7 +181,7 @@ fun DetailsHubScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black)
+                .background(BlackCanvas)
                 .padding(innerPadding)
                 .consumeWindowInsets(innerPadding)
                 .imePadding()
@@ -183,7 +194,6 @@ fun DetailsHubScreen(
                     onDateFilterPresetSelected = onDateFilterPresetSelected,
                     onCustomDateRangeSelected = onCustomDateRangeSelected,
                     onDeleteTransaction = onDeleteTransaction,
-                    onRefresh = onRefreshTransactions,
                     onLoadMore = onLoadMoreTransactions
                 )
 
@@ -198,7 +208,8 @@ fun DetailsHubScreen(
                     state = state,
                     onSelectPeriod = onSelectAnalyticsPeriod,
                     onStepPeriod = onStepAnalyticsPeriod,
-                    onSelectViewMode = onSelectAnalyticsViewMode
+                    onSelectViewMode = onSelectAnalyticsViewMode,
+                    onOpenBudgetManagement = onOpenBudgetManagement
                 )
 
                 DetailsTab.SETTINGS -> SettingsPage(
@@ -209,6 +220,8 @@ fun DetailsHubScreen(
                     onNameChanged = onNameChanged,
                     onPhoneChanged = onPhoneChanged,
                     onCurrencyChanged = onCurrencyChanged,
+                    onPickProfileImage = onPickProfileImage,
+                    onRemoveProfileImage = onRemoveProfileImage,
                     onSaveProfile = onSaveProfile,
                     onSelectCategoryTab = onSelectCategoryTab,
                     onAddCategory = onAddCategory,

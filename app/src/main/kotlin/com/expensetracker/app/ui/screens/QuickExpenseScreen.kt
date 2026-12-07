@@ -1,10 +1,10 @@
 package com.expensetracker.app.ui.screens
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,18 +27,15 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -52,7 +50,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -61,6 +58,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -72,9 +70,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.state.MainViewModel
-import com.expensetracker.app.ui.theme.ActionBlueBright
-import com.expensetracker.app.ui.theme.ActionBlueDeep
-import com.expensetracker.app.ui.theme.ExpenseCoral
+import com.expensetracker.app.ui.theme.AccentBlue
+import com.expensetracker.app.ui.theme.AccentBlueText
+import com.expensetracker.app.ui.theme.BlackCanvas
+import com.expensetracker.app.ui.theme.BorderSubtle
+import com.expensetracker.app.ui.theme.DarkCardSurface
+import com.expensetracker.app.ui.theme.TextMuted
+import com.expensetracker.app.ui.theme.TextWhite
 
 @Composable
 fun QuickExpenseScreen(
@@ -82,7 +84,6 @@ fun QuickExpenseScreen(
     onAmountChanged: (String) -> Unit,
     onTagChanged: (String) -> Unit,
     onSubmitExpense: () -> Unit,
-    onFlipToDetails: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
@@ -91,10 +92,10 @@ fun QuickExpenseScreen(
     var tagSelection by remember { mutableStateOf(TextRange.Zero) }
 
     LaunchedEffect(state.expenseAmountInput) {
-        if (state.expenseAmountInput.isEmpty()) {
-            amountSelection = TextRange.Zero
+        amountSelection = if (state.expenseAmountInput.isEmpty()) {
+            TextRange.Zero
         } else {
-            amountSelection = TextRange(
+            TextRange(
                 amountSelection.start.coerceIn(0, state.expenseAmountInput.length),
                 amountSelection.end.coerceIn(0, state.expenseAmountInput.length)
             )
@@ -102,10 +103,10 @@ fun QuickExpenseScreen(
     }
 
     LaunchedEffect(state.expenseTagInput) {
-        if (state.expenseTagInput.isEmpty()) {
-            tagSelection = TextRange.Zero
+        tagSelection = if (state.expenseTagInput.isEmpty()) {
+            TextRange.Zero
         } else {
-            tagSelection = TextRange(
+            TextRange(
                 tagSelection.start.coerceIn(0, state.expenseTagInput.length),
                 tagSelection.end.coerceIn(0, state.expenseTagInput.length)
             )
@@ -113,68 +114,43 @@ fun QuickExpenseScreen(
     }
 
     val amountTextStyle = TextStyle(
-        color = Color.White,
-        fontSize = 52.sp,
+        fontFamily = FontFamily.SansSerif,
+        color = TextWhite,
+        fontSize = 48.sp,
         fontWeight = FontWeight.Bold
     )
 
-    val tagTextStyle = TextStyle(
-        color = Color.White.copy(alpha = 0.92f),
-        fontSize = 16.sp,
-        fontWeight = FontWeight.Normal,
+    val tagTextStyle = MaterialTheme.typography.bodyLarge.copy(
+        color = TextWhite,
         textAlign = TextAlign.Center
     )
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(BlackCanvas)
             .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 24.dp)
+            .padding(16.dp)
     ) {
-        // Top flip button to switch to Details view
-        IconButton(
-            onClick = {
-                focusManager.clearFocus()
-                onFlipToDetails()
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 8.dp)
-                .size(40.dp)
-                .semantics { contentDescription = "Switch to details view" },
-            colors = IconButtonDefaults.iconButtonColors(
-                containerColor = Color(0xFF141418),
-                contentColor = Color.White.copy(alpha = 0.85f)
-            )
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.SwapHoriz,
-                contentDescription = "Flip view",
-                modifier = Modifier.size(20.dp)
-            )
-        }
-
         Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Borderless large centered Rupees input with light-white "0" placeholder
+            // Borderless centered Rupees amount input
             Row(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "₹",
-                    color = Color.White,
-                    fontSize = 52.sp,
-                    fontWeight = FontWeight.Bold
+                    text = state.userSettings.currencySymbol,
+                    style = amountTextStyle
                 )
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Box(
                     modifier = Modifier
                         .widthIn(min = 34.dp, max = 260.dp)
@@ -192,7 +168,7 @@ fun QuickExpenseScreen(
                         Text(
                             text = "0",
                             style = amountTextStyle.copy(
-                                color = Color.White.copy(alpha = 0.45f)
+                                color = TextWhite.copy(alpha = 0.35f)
                             ),
                             maxLines = 1
                         )
@@ -222,7 +198,7 @@ fun QuickExpenseScreen(
                             .semantics { contentDescription = "Expense amount" },
                         textStyle = amountTextStyle,
                         singleLine = true,
-                        cursorBrush = SolidColor(Color.White),
+                        cursorBrush = SolidColor(AccentBlue),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Decimal,
                             imeAction = ImeAction.Next
@@ -231,19 +207,19 @@ fun QuickExpenseScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Centered small borderless tag input directly below the amount input
+            // Centered small borderless tag input (>= 44dp touch height)
             Box(
-                modifier = Modifier.widthIn(min = 120.dp, max = 240.dp),
+                modifier = Modifier
+                    .widthIn(min = 140.dp, max = 240.dp)
+                    .defaultMinSize(minHeight = 44.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (state.expenseTagInput.isEmpty()) {
                     Text(
-                        text = "tag",
-                        style = tagTextStyle.copy(
-                            color = Color.White.copy(alpha = 0.35f)
-                        ),
+                        text = "category",
+                        style = tagTextStyle.copy(color = TextMuted),
                         maxLines = 1
                     )
                 }
@@ -261,7 +237,7 @@ fun QuickExpenseScreen(
                         .semantics { contentDescription = "Expense tag" },
                     textStyle = tagTextStyle,
                     singleLine = true,
-                    cursorBrush = SolidColor(Color.White),
+                    cursorBrush = SolidColor(AccentBlue),
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Words,
                         imeAction = ImeAction.Done
@@ -275,13 +251,13 @@ fun QuickExpenseScreen(
                 )
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
-            // Fixed-height slot for inline tag suggestions (zero UI shift)
+            // Fixed-height slot for inline tag suggestions (zero layout shift, >= 44dp touch target)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(40.dp),
+                    .height(48.dp),
                 contentAlignment = Alignment.Center
             ) {
                 androidx.compose.animation.AnimatedVisibility(
@@ -297,31 +273,37 @@ fun QuickExpenseScreen(
                         state.tagSuggestions.forEach { suggestion ->
                             Surface(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         tagSelection = TextRange(suggestion.length)
                                         onTagChanged(suggestion)
                                     },
-                                shape = RoundedCornerShape(50),
-                                color = Color(0xFF1A1A1E)
+                                shape = RoundedCornerShape(12.dp),
+                                color = DarkCardSurface,
+                                border = BorderStroke(1.dp, BorderSubtle)
                             ) {
-                                Text(
-                                    text = suggestion,
-                                    color = Color.White.copy(alpha = 0.88f),
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                                )
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = suggestion,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextWhite
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
-            // Clean pill-shaped blue right-arrow enter button
+            // Single primary action: clean solid-accent right-arrow button (68x48dp)
             val hasInput = state.expenseAmountInput.isNotEmpty()
-            CleanBlueSubmitButton(
+            MinimalSubmitButton(
                 isSubmitting = state.isSubmittingExpense,
                 isReady = hasInput,
                 onClick = {
@@ -330,9 +312,9 @@ fun QuickExpenseScreen(
                 }
             )
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Fixed-height slot for errors/warnings (zero UI shift)
+            // Fixed-height slot for errors (zero layout shift)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -346,8 +328,8 @@ fun QuickExpenseScreen(
                 ) {
                     Text(
                         text = state.expenseError.orEmpty(),
-                        color = ExpenseCoral,
-                        fontSize = 12.sp,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AccentBlueText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center
@@ -359,7 +341,7 @@ fun QuickExpenseScreen(
 }
 
 @Composable
-private fun CleanBlueSubmitButton(
+private fun MinimalSubmitButton(
     isSubmitting: Boolean,
     isReady: Boolean,
     onClick: () -> Unit
@@ -367,29 +349,20 @@ private fun CleanBlueSubmitButton(
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.93f else 1f,
+        targetValue = if (isPressed) 0.95f else 1f,
         animationSpec = tween(durationMillis = 100),
         label = "submitButtonScale"
     )
 
-    val buttonBrush = if (isReady) {
-        Brush.horizontalGradient(listOf(ActionBlueBright, ActionBlueDeep))
-    } else {
-        Brush.horizontalGradient(
-            listOf(
-                ActionBlueBright.copy(alpha = 0.55f),
-                ActionBlueDeep.copy(alpha = 0.55f)
-            )
-        )
-    }
+    val containerColor = if (isReady) AccentBlue else AccentBlue.copy(alpha = 0.45f)
 
     Box(
         modifier = Modifier
             .scale(scale)
-            .width(64.dp)
-            .height(44.dp)
-            .clip(RoundedCornerShape(50))
-            .background(brush = buttonBrush)
+            .width(72.dp)
+            .height(48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(color = containerColor)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

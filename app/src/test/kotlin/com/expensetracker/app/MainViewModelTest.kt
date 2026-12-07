@@ -175,13 +175,18 @@ class MainViewModelTest {
     }
 
     @Test
-    fun `saveUserProfile saves name, phone number, and currency`() = runTest {
+    fun `saveUserProfile saves name, phone number, currency, and profile image`() = runTest {
         val repo = FakeExpenseRepository()
         val store = FakeConfigStore()
         val vm = MainViewModel(repo, store, autoLoadOnStart = false)
 
         vm.selectDetailsTab(DetailsTab.SETTINGS)
         vm.openSettingsSubPage(SettingsSubPage.PROFILE)
+        vm.onProfileImageUpdated("/tmp/profile_avatar_123.jpg")
+        advanceUntilIdle()
+        assertEquals("/tmp/profile_avatar_123.jpg", vm.uiState.value.profileImageDraft)
+        assertEquals("/tmp/profile_avatar_123.jpg", store.loadCachedUserSettings().profileImagePath)
+
         vm.onNameDraftChanged("Nadeem")
         vm.onPhoneDraftChanged("+91 9876543210")
         vm.onCurrencyDraftChanged("₹")
@@ -190,8 +195,24 @@ class MainViewModelTest {
 
         assertEquals("Nadeem", vm.uiState.value.userSettings.userName)
         assertEquals("+91 9876543210", vm.uiState.value.userSettings.phoneNumber)
+        assertEquals("/tmp/profile_avatar_123.jpg", vm.uiState.value.userSettings.profileImagePath)
         assertEquals("₹", store.loadCachedUserSettings().currencySymbol)
         assertEquals("+91 9876543210", store.loadCachedUserSettings().phoneNumber)
+        assertEquals("/tmp/profile_avatar_123.jpg", store.loadCachedUserSettings().profileImagePath)
+    }
+
+    @Test
+    fun `openBudgetManagement navigates directly from analytics to budget settings`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+
+        vm.selectDetailsTab(DetailsTab.ANALYTICS)
+        vm.openBudgetManagement()
+        advanceUntilIdle()
+
+        assertEquals(DetailsTab.SETTINGS, vm.uiState.value.selectedDetailsTab)
+        assertEquals(SettingsSubPage.BUDGETS, vm.uiState.value.settingsSubPage)
     }
 
     @Test

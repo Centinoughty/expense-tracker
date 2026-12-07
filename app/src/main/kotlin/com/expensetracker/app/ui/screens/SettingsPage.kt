@@ -1,8 +1,11 @@
 package com.expensetracker.app.ui.screens
 
+import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -10,29 +13,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -40,10 +38,11 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -58,26 +57,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import java.io.File
 import com.expensetracker.app.BuildConfig
-import com.expensetracker.app.ui.components.LocalDatabaseBadge
 import com.expensetracker.app.ui.components.formatCurrency
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.state.MainViewModel
 import com.expensetracker.app.ui.state.SettingsSubPage
-import com.expensetracker.app.ui.theme.ActionBlue
-import com.expensetracker.app.ui.theme.ActionBlueBright
+import com.expensetracker.app.ui.theme.AccentBlue
+import com.expensetracker.app.ui.theme.AccentBlueSoft
+import com.expensetracker.app.ui.theme.AccentBlueText
+import com.expensetracker.app.ui.theme.BorderSubtle
 import com.expensetracker.app.ui.theme.DarkCardSurface
-import com.expensetracker.app.ui.theme.DarkOutline
 import com.expensetracker.app.ui.theme.DarkSurfaceElevated
-import com.expensetracker.app.ui.theme.ExpenseCoral
-import com.expensetracker.app.ui.theme.IncomeEmerald
+import com.expensetracker.app.ui.theme.TextMuted
+import com.expensetracker.app.ui.theme.TextWhite
 import com.expensetracker.core.model.BudgetProgress
 import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.TransactionType
@@ -93,6 +96,8 @@ fun SettingsPage(
     onNameChanged: (String) -> Unit,
     onPhoneChanged: (String) -> Unit,
     onCurrencyChanged: (String) -> Unit,
+    onPickProfileImage: () -> Unit,
+    onRemoveProfileImage: () -> Unit,
     onSaveProfile: () -> Unit,
     onSelectCategoryTab: (TransactionType) -> Unit,
     onAddCategory: (String, TransactionType) -> Unit,
@@ -105,24 +110,23 @@ fun SettingsPage(
 ) {
     when (state.settingsSubPage) {
         SettingsSubPage.MENU -> SettingsHeadingsMenu(
-            state = state,
             onOpenSubPage = onOpenSubPage,
             modifier = modifier
         )
 
         SettingsSubPage.PROFILE -> ProfileSettingsScreen(
             state = state,
-            onBack = { onOpenSubPage(SettingsSubPage.MENU) },
             onNameChanged = onNameChanged,
             onPhoneChanged = onPhoneChanged,
             onCurrencyChanged = onCurrencyChanged,
+            onPickProfileImage = onPickProfileImage,
+            onRemoveProfileImage = onRemoveProfileImage,
             onSaveProfile = onSaveProfile,
             modifier = modifier
         )
 
         SettingsSubPage.CATEGORIES -> CategoryManagementScreen(
             state = state,
-            onBack = { onOpenSubPage(SettingsSubPage.MENU) },
             onSelectTab = onSelectCategoryTab,
             onAddCategory = onAddCategory,
             onEditCategory = onEditCategory,
@@ -134,7 +138,6 @@ fun SettingsPage(
             state = state,
             hasNotificationPermission = hasNotificationPermission,
             onRequestNotificationPermission = onRequestNotificationPermission,
-            onBack = { onOpenSubPage(SettingsSubPage.MENU) },
             onSaveBudget = onSaveMonthlyBudget,
             onDeleteBudget = onDeleteBudget,
             modifier = modifier
@@ -142,7 +145,6 @@ fun SettingsPage(
 
         SettingsSubPage.DATABASE -> LocalDatabaseSettingsScreen(
             state = state,
-            onBack = { onOpenSubPage(SettingsSubPage.MENU) },
             onExportBackup = onExportBackup,
             modifier = modifier
         )
@@ -151,119 +153,66 @@ fun SettingsPage(
 
 @Composable
 private fun SettingsHeadingsMenu(
-    state: MainUiState,
     onOpenSubPage: (SettingsSubPage) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val entries = listOf(
+        "Profile" to SettingsSubPage.PROFILE,
+        "Category Management" to SettingsSubPage.CATEGORIES,
+        "Budget Management" to SettingsSubPage.BUDGETS,
+        "Local Database & Backup" to SettingsSubPage.DATABASE
+    )
+
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SettingsHeadingRow(
-            icon = Icons.Rounded.Person,
-            title = "Profile",
-            onClick = { onOpenSubPage(SettingsSubPage.PROFILE) }
-        )
+        entries.forEachIndexed { index, (label, subPage) ->
+            SettingsTableRow(
+                title = label,
+                onClick = { onOpenSubPage(subPage) }
+            )
+            if (index < entries.lastIndex) {
+                HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
+            }
+        }
 
-        SettingsHeadingRow(
-            icon = Icons.Rounded.Category,
-            title = "Category Management",
-            onClick = { onOpenSubPage(SettingsSubPage.CATEGORIES) }
-        )
-
-        SettingsHeadingRow(
-            icon = Icons.Rounded.AccountBalanceWallet,
-            title = "Budget Management",
-            onClick = { onOpenSubPage(SettingsSubPage.BUDGETS) }
-        )
-
-        SettingsHeadingRow(
-            icon = Icons.Rounded.Storage,
-            title = "Local Database & Backup",
-            onClick = { onOpenSubPage(SettingsSubPage.DATABASE) }
-        )
-
-        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
+        Spacer(modifier = Modifier.height(20.dp))
 
         Text(
-            text = "Expense Tracker v${BuildConfig.VERSION_NAME}",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = "v${BuildConfig.VERSION_NAME}",
+            style = MaterialTheme.typography.bodyMedium,
+            color = TextMuted,
             modifier = Modifier.align(Alignment.CenterHorizontally)
         )
     }
 }
 
 @Composable
-private fun SettingsHeadingRow(
-    icon: ImageVector,
+private fun SettingsTableRow(
     title: String,
     onClick: () -> Unit
 ) {
-    Card(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(18.dp),
-        colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-        border = BorderStroke(1.dp, DarkOutline)
+            .defaultMinSize(minHeight = 56.dp)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 18.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = ActionBlueBright,
-                    modifier = Modifier.size(22.dp)
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-        }
-    }
-}
-
-@Composable
-private fun SubPageBackHeader(
-    title: String,
-    onBack: () -> Unit
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        IconButton(onClick = onBack) {
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back to Settings",
-                tint = Color.White
-            )
-        }
-        Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = Color.White
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
+            color = TextWhite
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = TextMuted
         )
     }
 }
@@ -271,52 +220,117 @@ private fun SubPageBackHeader(
 @Composable
 private fun ProfileSettingsScreen(
     state: MainUiState,
-    onBack: () -> Unit,
     onNameChanged: (String) -> Unit,
     onPhoneChanged: (String) -> Unit,
     onCurrencyChanged: (String) -> Unit,
+    onPickProfileImage: () -> Unit,
+    onRemoveProfileImage: () -> Unit,
     onSaveProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
+    val avatarBitmap: ImageBitmap? = remember(state.profileImageDraft) {
+        loadAvatarBitmap(state.profileImageDraft)
+    }
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        SubPageBackHeader(title = "Profile", onBack = onBack)
-
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-            border = BorderStroke(1.dp, DarkOutline)
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                // Profile photo upload & preview
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(88.dp)
+                            .clip(CircleShape)
+                            .background(DarkSurfaceElevated)
+                            .border(1.dp, BorderSubtle, CircleShape)
+                            .clickable(onClick = onPickProfileImage),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (avatarBitmap != null) {
+                            Image(
+                                bitmap = avatarBitmap,
+                                contentDescription = "Profile image",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Person,
+                                contentDescription = "Upload profile image",
+                                modifier = Modifier.size(36.dp),
+                                tint = TextMuted
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = onPickProfileImage,
+                            modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                        ) {
+                            Text(
+                                text = if (avatarBitmap != null) "Change Photo" else "Upload Photo",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AccentBlueText
+                            )
+                        }
+                        if (avatarBitmap != null) {
+                            TextButton(
+                                onClick = onRemoveProfileImage,
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            ) {
+                                Text(
+                                    text = "Remove",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
                 OutlinedTextField(
                     value = state.nameDraft,
                     onValueChange = onNameChanged,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Name") },
-                    placeholder = { Text("Enter your name") },
+                    label = { Text("Name", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("Your name", style = MaterialTheme.typography.bodyLarge) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Words,
                         imeAction = ImeAction.Next
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ActionBlueBright,
-                        focusedLabelColor = ActionBlueBright,
-                        unfocusedBorderColor = DarkOutline
+                        focusedBorderColor = AccentBlue,
+                        focusedLabelColor = AccentBlueText,
+                        unfocusedBorderColor = BorderSubtle
                     )
                 )
 
@@ -324,8 +338,9 @@ private fun ProfileSettingsScreen(
                     value = state.phoneDraft,
                     onValueChange = onPhoneChanged,
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Phone Number") },
-                    placeholder = { Text("Enter phone number") },
+                    label = { Text("Phone Number", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("Phone number", style = MaterialTheme.typography.bodyLarge) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Phone,
@@ -337,32 +352,55 @@ private fun ProfileSettingsScreen(
                             onSaveProfile()
                         }
                     ),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ActionBlueBright,
-                        focusedLabelColor = ActionBlueBright,
-                        unfocusedBorderColor = DarkOutline
+                        focusedBorderColor = AccentBlue,
+                        focusedLabelColor = AccentBlueText,
+                        unfocusedBorderColor = BorderSubtle
                     )
                 )
 
                 Text(
                     text = "Currency",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
                 )
 
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     CURRENCY_OPTIONS.forEach { symbol ->
-                        FilterChip(
-                            selected = state.currencyDraft == symbol,
-                            onClick = { onCurrencyChanged(symbol) },
-                            label = { Text(symbol, fontWeight = FontWeight.Bold) }
-                        )
+                        val selected = state.currencyDraft == symbol
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onCurrencyChanged(symbol) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) AccentBlueSoft else Color.Transparent,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (selected) AccentBlue else BorderSubtle
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = symbol,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
+                                    ),
+                                    color = if (selected) TextWhite else TextMuted
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -370,10 +408,11 @@ private fun ProfileSettingsScreen(
                     Text(
                         text = state.profileError.orEmpty(),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = ExpenseCoral
+                        color = AccentBlueText
                     )
                 }
 
+                // Single primary action
                 Button(
                     onClick = {
                         focusManager.clearFocus()
@@ -383,9 +422,9 @@ private fun ProfileSettingsScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = ActionBlue,
+                        containerColor = AccentBlue,
                         contentColor = Color.White
                     )
                 ) {
@@ -396,7 +435,7 @@ private fun ProfileSettingsScreen(
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Text("Save Profile", fontWeight = FontWeight.SemiBold)
+                        Text("Save Profile", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
@@ -404,10 +443,18 @@ private fun ProfileSettingsScreen(
     }
 }
 
+private fun loadAvatarBitmap(path: String): ImageBitmap? {
+    if (path.isBlank()) return null
+    val file = File(path)
+    if (!file.exists()) return null
+    return runCatching {
+        BitmapFactory.decodeFile(file.absolutePath)?.asImageBitmap()
+    }.getOrNull()
+}
+
 @Composable
 private fun CategoryManagementScreen(
     state: MainUiState,
-    onBack: () -> Unit,
     onSelectTab: (TransactionType) -> Unit,
     onAddCategory: (String, TransactionType) -> Unit,
     onEditCategory: (Long, String) -> Unit,
@@ -429,16 +476,15 @@ private fun CategoryManagementScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        SubPageBackHeader(title = "Category Management", onBack = onBack)
 
-        // Separate tabs for Expense and Income categories
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            color = DarkSurfaceElevated
+            shape = RoundedCornerShape(16.dp),
+            color = DarkCardSurface,
+            border = BorderStroke(1.dp, BorderSubtle)
         ) {
             Row(
                 modifier = Modifier
@@ -448,28 +494,25 @@ private fun CategoryManagementScreen(
             ) {
                 listOf(TransactionType.EXPENSE to "Expense", TransactionType.INCOME to "Income").forEach { (type, label) ->
                     val selected = state.categoryManagementTab == type
-                    val activeColor = if (type == TransactionType.EXPENSE) ExpenseCoral else IncomeEmerald
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) activeColor.copy(alpha = 0.18f) else Color.Transparent)
-                            .clickable { onSelectTab(type) }
-                            .padding(vertical = 10.dp),
+                            .defaultMinSize(minHeight = 44.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) AccentBlueSoft else Color.Transparent)
+                            .clickable { onSelectTab(type) },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (selected) activeColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Bold
+                            color = if (selected) TextWhite else TextMuted
                         )
                     }
                 }
             }
         }
 
-        // Add new category row
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -481,13 +524,15 @@ private fun CategoryManagementScreen(
                 modifier = Modifier.weight(1f),
                 label = {
                     Text(
-                        if (state.categoryManagementTab == TransactionType.EXPENSE) {
+                        text = if (state.categoryManagementTab == TransactionType.EXPENSE) {
                             "New expense category"
                         } else {
                             "New income category"
-                        }
+                        },
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
                     capitalization = KeyboardCapitalization.Words,
@@ -502,10 +547,10 @@ private fun CategoryManagementScreen(
                         }
                     }
                 ),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = ActionBlueBright,
-                    unfocusedBorderColor = DarkOutline
+                    focusedBorderColor = AccentBlue,
+                    unfocusedBorderColor = BorderSubtle
                 )
             )
 
@@ -515,9 +560,10 @@ private fun CategoryManagementScreen(
                     onAddCategory(newCategoryInput, state.categoryManagementTab)
                     if (newCategoryInput.isNotBlank()) newCategoryInput = ""
                 },
-                modifier = Modifier.height(54.dp),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = ActionBlue)
+                modifier = Modifier
+                    .defaultMinSize(minWidth = 52.dp, minHeight = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "Add category", tint = Color.White)
             }
@@ -527,43 +573,32 @@ private fun CategoryManagementScreen(
             Text(
                 text = state.categoryError.orEmpty(),
                 style = MaterialTheme.typography.bodyMedium,
-                color = ExpenseCoral
+                color = AccentBlueText
             )
         }
 
         if (activeList.isEmpty()) {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-                border = BorderStroke(1.dp, DarkOutline)
-            ) {
-                Text(
-                    text = "No categories yet",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(18.dp)
-                )
-            }
+            Text(
+                text = "No categories yet",
+                style = MaterialTheme.typography.bodyLarge,
+                color = TextMuted,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
         } else {
-            activeList.forEach { category ->
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-                    border = BorderStroke(1.dp, DarkOutline)
-                ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                activeList.forEachIndexed { index, category ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .defaultMinSize(minHeight = 52.dp)
+                            .padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
                             text = category.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color.White,
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
+                            color = TextWhite,
                             modifier = Modifier.weight(1f)
                         )
                         Row {
@@ -571,22 +606,29 @@ private fun CategoryManagementScreen(
                                 onClick = {
                                     editingCategory = category
                                     editDraft = category.name
-                                }
+                                },
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
                                     contentDescription = "Edit category",
-                                    tint = ActionBlueBright
+                                    tint = AccentBlueText
                                 )
                             }
-                            IconButton(onClick = { onDeleteCategory(category.id) }) {
+                            IconButton(
+                                onClick = { onDeleteCategory(category.id) },
+                                modifier = Modifier.size(44.dp)
+                            ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
                                     contentDescription = "Delete category",
-                                    tint = ExpenseCoral
+                                    tint = TextMuted
                                 )
                             }
                         }
+                    }
+                    if (index < activeList.lastIndex) {
+                        HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
                     }
                 }
             }
@@ -597,30 +639,37 @@ private fun CategoryManagementScreen(
         AlertDialog(
             onDismissRequest = { editingCategory = null },
             containerColor = DarkCardSurface,
-            title = { Text("Edit Category", color = Color.White) },
+            title = {
+                Text("Edit Category", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+            },
             text = {
                 OutlinedTextField(
                     value = editDraft,
                     onValueChange = { editDraft = it },
                     singleLine = true,
-                    label = { Text("Category Name") },
+                    label = { Text("Category Name", style = MaterialTheme.typography.bodyMedium) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
                     shape = RoundedCornerShape(12.dp)
                 )
             },
             confirmButton = {
                 TextButton(
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                     onClick = {
                         onEditCategory(target.id, editDraft)
                         editingCategory = null
                     }
                 ) {
-                    Text("Save", color = ActionBlueBright)
+                    Text("Save", style = MaterialTheme.typography.labelLarge, color = AccentBlueText)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { editingCategory = null }) {
-                    Text("Cancel")
+                TextButton(
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    onClick = { editingCategory = null }
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
                 }
             }
         )
@@ -632,7 +681,6 @@ private fun BudgetManagementScreen(
     state: MainUiState,
     hasNotificationPermission: Boolean,
     onRequestNotificationPermission: () -> Unit,
-    onBack: () -> Unit,
     onSaveBudget: (String?, String) -> Unit,
     onDeleteBudget: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -651,43 +699,36 @@ private fun BudgetManagementScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        SubPageBackHeader(title = "Budget Management", onBack = onBack)
 
         if (!hasNotificationPermission) {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = Color(0xFF2B2110)),
-                border = BorderStroke(1.dp, Color(0xFFFBBF24).copy(alpha = 0.4f))
+                colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+                border = BorderStroke(1.dp, BorderSubtle),
+                elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(14.dp),
+                        .padding(16.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically
+                    Text(
+                        text = "Allow notifications for budget alerts",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextWhite,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = onRequestNotificationPermission,
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.NotificationsActive,
-                            contentDescription = null,
-                            tint = Color(0xFFFBBF24)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text(
-                            text = "Allow notifications for 50/75/90/100% alerts",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White
-                        )
-                    }
-                    TextButton(onClick = onRequestNotificationPermission) {
-                        Text("Allow", color = Color(0xFFFBBF24), fontWeight = FontWeight.Bold)
+                        Text("Allow", style = MaterialTheme.typography.labelLarge, color = AccentBlueText)
                     }
                 }
             }
@@ -696,20 +737,21 @@ private fun BudgetManagementScreen(
         // Monthly Overall Budget Card
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-            border = BorderStroke(1.dp, DarkOutline)
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
                     text = "Monthly Overall Budget",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
                 )
 
                 Row(
@@ -721,17 +763,18 @@ private fun BudgetManagementScreen(
                         value = overallInput,
                         onValueChange = { overallInput = MainViewModel.filterDecimalInput(it) },
                         modifier = Modifier.weight(1f),
-                        label = { Text("Limit ($currency)") },
-                        placeholder = { Text("e.g., 20000") },
+                        label = { Text("Limit ($currency)", style = MaterialTheme.typography.bodyMedium) },
+                        placeholder = { Text("20000", style = MaterialTheme.typography.bodyLarge) },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Decimal,
                             imeAction = ImeAction.Done
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = ActionBlueBright,
-                            unfocusedBorderColor = DarkOutline
+                            focusedBorderColor = AccentBlue,
+                            unfocusedBorderColor = BorderSubtle
                         )
                     )
                     Button(
@@ -739,33 +782,34 @@ private fun BudgetManagementScreen(
                             focusManager.clearFocus()
                             onSaveBudget(null, overallInput)
                         },
-                        modifier = Modifier.height(54.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ActionBlue)
+                        modifier = Modifier.defaultMinSize(minWidth = 64.dp, minHeight = 52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
                     ) {
-                        Text("Set", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Set", style = MaterialTheme.typography.labelLarge, color = Color.White)
                     }
                 }
             }
         }
 
-        // Category-wise Monthly Budget Card
+        // Category Monthly Budget Card
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-            border = BorderStroke(1.dp, DarkOutline)
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
                     text = "Category Monthly Budget",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
                 )
 
                 if (state.expenseCategories.isNotEmpty()) {
@@ -776,10 +820,23 @@ private fun BudgetManagementScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         state.expenseCategories.forEach { cat ->
+                            val selected = selectedCategoryName.equals(cat.name, ignoreCase = true)
                             FilterChip(
-                                selected = selectedCategoryName.equals(cat.name, ignoreCase = true),
+                                selected = selected,
                                 onClick = { selectedCategoryName = cat.name },
-                                label = { Text(cat.name) }
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                label = { Text(cat.name, style = MaterialTheme.typography.bodyMedium) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = AccentBlueSoft,
+                                    selectedLabelColor = TextWhite
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selected,
+                                    borderColor = BorderSubtle,
+                                    selectedBorderColor = AccentBlue
+                                )
                             )
                         }
                     }
@@ -789,14 +846,15 @@ private fun BudgetManagementScreen(
                     value = selectedCategoryName,
                     onValueChange = { selectedCategoryName = it },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Expense Category") },
-                    placeholder = { Text("Pick above or type category") },
+                    label = { Text("Expense Category", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("Category name", style = MaterialTheme.typography.bodyLarge) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ActionBlueBright,
-                        unfocusedBorderColor = DarkOutline
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = BorderSubtle
                     )
                 )
 
@@ -809,17 +867,18 @@ private fun BudgetManagementScreen(
                         value = categoryLimitInput,
                         onValueChange = { categoryLimitInput = MainViewModel.filterDecimalInput(it) },
                         modifier = Modifier.weight(1f),
-                        label = { Text("Category Limit ($currency)") },
-                        placeholder = { Text("e.g., 5000") },
+                        label = { Text("Limit ($currency)", style = MaterialTheme.typography.bodyMedium) },
+                        placeholder = { Text("5000", style = MaterialTheme.typography.bodyLarge) },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                         singleLine = true,
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Decimal,
                             imeAction = ImeAction.Done
                         ),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = ActionBlueBright,
-                            unfocusedBorderColor = DarkOutline
+                            focusedBorderColor = AccentBlue,
+                            unfocusedBorderColor = BorderSubtle
                         )
                     )
                     Button(
@@ -831,11 +890,11 @@ private fun BudgetManagementScreen(
                             }
                         },
                         enabled = selectedCategoryName.isNotBlank(),
-                        modifier = Modifier.height(54.dp),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = ActionBlue)
+                        modifier = Modifier.defaultMinSize(minWidth = 64.dp, minHeight = 52.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
                     ) {
-                        Text("Set", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text("Set", style = MaterialTheme.typography.labelLarge, color = Color.White)
                     }
                 }
 
@@ -843,18 +902,17 @@ private fun BudgetManagementScreen(
                     Text(
                         text = state.budgetError.orEmpty(),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = ExpenseCoral
+                        color = AccentBlueText
                     )
                 }
             }
         }
 
-        // Active Monthly Budgets & Live Progress
         if (state.budgetProgressList.isNotEmpty()) {
             Text(
-                text = "This Month's Progress",
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White
+                text = "Monthly Progress",
+                style = MaterialTheme.typography.titleLarge,
+                color = TextWhite
             )
             state.budgetProgressList.forEach { progress ->
                 BudgetProgressCard(
@@ -875,20 +933,15 @@ private fun BudgetProgressCard(
 ) {
     val label = progress.budget.categoryName ?: "Overall Monthly Budget"
     val pct = progress.percentageUsed
-    val barColor = when {
-        pct >= 100f -> ExpenseCoral
-        pct >= 90f -> Color(0xFFFB923C)
-        pct >= 75f -> Color(0xFFFBBF24)
-        pct >= 50f -> ActionBlueBright
-        else -> IncomeEmerald
-    }
     val fraction = (pct / 100f).coerceIn(0f, 1f)
+    val statusSuffix = if (pct >= 100f) " · Crossed" else ""
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-        border = BorderStroke(1.dp, DarkOutline)
+        border = BorderStroke(1.dp, BorderSubtle),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(
             modifier = Modifier
@@ -904,20 +957,24 @@ private fun BudgetProgressCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = Color.White
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = TextWhite
                     )
+                    Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "${formatCurrency(progress.spentAmount, currency)} / ${formatCurrency(progress.budget.monthlyLimit, currency)} (${String.format("%.1f", pct)}%)",
+                        text = "${formatCurrency(progress.spentAmount, currency)} / ${formatCurrency(progress.budget.monthlyLimit, currency)} (${String.format("%.1f", pct)}%$statusSuffix)",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = barColor
+                        color = if (pct >= 100f) AccentBlueText else TextMuted
                     )
                 }
-                IconButton(onClick = onDelete) {
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(44.dp)
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.DeleteOutline,
                         contentDescription = "Delete budget",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = TextMuted
                     )
                 }
             }
@@ -925,16 +982,16 @@ private fun BudgetProgressCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(8.dp)
+                    .height(6.dp)
                     .clip(RoundedCornerShape(50))
                     .background(DarkSurfaceElevated)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(fraction)
-                        .height(8.dp)
+                        .height(6.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(barColor)
+                        .background(AccentBlue)
                 )
             }
         }
@@ -944,7 +1001,6 @@ private fun BudgetProgressCard(
 @Composable
 private fun LocalDatabaseSettingsScreen(
     state: MainUiState,
-    onBack: () -> Unit,
     onExportBackup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -952,90 +1008,66 @@ private fun LocalDatabaseSettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        SubPageBackHeader(title = "Local Database & Backup", onBack = onBack)
 
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-            border = BorderStroke(1.dp, DarkOutline)
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "SQLite Storage",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White
-                    )
-                    LocalDatabaseBadge(databaseInfo = state.databaseInfo)
-                }
-
                 Text(
-                    text = "File: ${state.databaseInfo.fileName}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White
+                    text = state.databaseInfo.fileName,
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
                 )
 
                 if (state.databaseInfo.filePath.isNotBlank()) {
                     Text(
-                        text = "Path: ${state.databaseInfo.filePath}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = state.databaseInfo.filePath,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
                     )
                 }
 
                 Text(
-                    text = "Stored transactions: ${state.totalTransactionCount}",
+                    text = "Transactions: ${state.totalTransactionCount} · Backup: Downloads/expense-tracker",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = TextMuted
                 )
 
-                Text(
-                    text = "Backup destination: Downloads/expense-tracker",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Spacer(modifier = Modifier.height(4.dp))
 
-                OutlinedButton(
+                // Single primary action
+                Button(
                     onClick = onExportBackup,
                     enabled = !state.isExportingBackup,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, ActionBlueBright.copy(alpha = 0.6f))
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentBlue,
+                        contentColor = Color.White
+                    )
                 ) {
                     if (state.isExportingBackup) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            color = ActionBlueBright,
+                            modifier = Modifier.size(20.dp),
+                            color = Color.White,
                             strokeWidth = 2.dp
                         )
                     } else {
-                        Icon(
-                            imageVector = Icons.Rounded.Download,
-                            contentDescription = null,
-                            tint = ActionBlueBright,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.size(8.dp))
-                        Text(
-                            text = "Export Backup",
-                            color = ActionBlueBright,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Text("Export Backup", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }

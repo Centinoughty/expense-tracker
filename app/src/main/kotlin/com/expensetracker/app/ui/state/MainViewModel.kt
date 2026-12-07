@@ -59,7 +59,8 @@ class MainViewModel(
             userSettings = cachedProfile,
             nameDraft = cachedProfile.userName,
             phoneDraft = cachedProfile.phoneNumber,
-            currencyDraft = cachedProfile.currencySymbol
+            currencyDraft = cachedProfile.currencySymbol,
+            profileImageDraft = cachedProfile.profileImagePath
         )
     }
 
@@ -84,6 +85,19 @@ class MainViewModel(
         if (subPage == SettingsSubPage.BUDGETS) {
             refreshBudgetsAndProgress()
         }
+    }
+
+    fun openBudgetManagement() {
+        _uiState.update {
+            it.copy(
+                selectedDetailsTab = DetailsTab.SETTINGS,
+                settingsSubPage = SettingsSubPage.BUDGETS,
+                categoryError = null,
+                budgetError = null,
+                profileError = null
+            )
+        }
+        refreshBudgetsAndProgress()
     }
 
     // --- Quick Expense Entry (View 1) ---
@@ -575,6 +589,31 @@ class MainViewModel(
         _uiState.update { it.copy(currencyDraft = value, profileError = null) }
     }
 
+    fun onProfileImageUpdated(imagePath: String, feedbackMessage: String? = null) {
+        val current = _uiState.value
+        val updatedSettings = current.userSettings.copy(profileImagePath = imagePath.trim())
+        configStore.saveCachedUserSettings(updatedSettings)
+        _uiState.update {
+            it.copy(
+                userSettings = updatedSettings,
+                profileImageDraft = updatedSettings.profileImagePath,
+                profileError = null
+            )
+        }
+        viewModelScope.launch {
+            repository.saveUserSettings(updatedSettings).onSuccess { saved ->
+                configStore.saveCachedUserSettings(saved)
+                _uiState.update {
+                    it.copy(
+                        userSettings = saved,
+                        profileImageDraft = saved.profileImagePath
+                    )
+                }
+            }
+            feedbackMessage?.let { _messages.tryEmit(it) }
+        }
+    }
+
     fun saveUserProfile() {
         val state = _uiState.value
         val trimmedName = state.nameDraft.trim()
@@ -592,7 +631,8 @@ class MainViewModel(
         val newSettings = UserSettings(
             userName = trimmedName,
             phoneNumber = validPhone,
-            currencySymbol = state.currencyDraft.trim().ifBlank { "₹" }
+            currencySymbol = state.currencyDraft.trim().ifBlank { "₹" },
+            profileImagePath = state.profileImageDraft.trim()
         )
 
         configStore.saveCachedUserSettings(newSettings)
@@ -608,6 +648,7 @@ class MainViewModel(
                             nameDraft = saved.userName,
                             phoneDraft = saved.phoneNumber,
                             currencyDraft = saved.currencySymbol,
+                            profileImageDraft = saved.profileImagePath,
                             isSavingProfile = false
                         )
                     }
@@ -642,8 +683,10 @@ class MainViewModel(
             val loadedSettings = repository.getUserSettings().getOrNull()?.let { dbSettings ->
                 val merged = if (dbSettings.userName.isBlank() &&
                     dbSettings.phoneNumber.isBlank() &&
+                    dbSettings.profileImagePath.isBlank() &&
                     (_uiState.value.userSettings.userName.isNotBlank() ||
-                        _uiState.value.userSettings.phoneNumber.isNotBlank())
+                        _uiState.value.userSettings.phoneNumber.isNotBlank() ||
+                        _uiState.value.userSettings.profileImagePath.isNotBlank())
                 ) {
                     _uiState.value.userSettings
                 } else {
@@ -661,7 +704,8 @@ class MainViewModel(
                     userSettings = loadedSettings,
                     nameDraft = loadedSettings.userName,
                     phoneDraft = loadedSettings.phoneNumber,
-                    currencyDraft = loadedSettings.currencySymbol
+                    currencyDraft = loadedSettings.currencySymbol,
+                    profileImageDraft = loadedSettings.profileImagePath
                 )
             }
         }

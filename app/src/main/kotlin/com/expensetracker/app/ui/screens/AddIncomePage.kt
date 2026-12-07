@@ -11,7 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -49,22 +49,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.expensetracker.app.ui.components.formatCurrency
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.state.MainViewModel
-import com.expensetracker.app.ui.theme.BlackCanvas
+import com.expensetracker.app.ui.theme.AccentBlue
+import com.expensetracker.app.ui.theme.AccentBlueSoft
+import com.expensetracker.app.ui.theme.AccentBlueText
+import com.expensetracker.app.ui.theme.BorderSubtle
 import com.expensetracker.app.ui.theme.DarkCardSurface
-import com.expensetracker.app.ui.theme.DarkOutline
-import com.expensetracker.app.ui.theme.ExpenseCoral
-import com.expensetracker.app.ui.theme.IncomeEmerald
-import com.expensetracker.app.ui.theme.IncomeEmeraldSoft
+import com.expensetracker.app.ui.theme.DarkSurfaceElevated
+import com.expensetracker.app.ui.theme.TextMuted
+import com.expensetracker.app.ui.theme.TextWhite
 
 @Composable
 fun AddIncomePage(
@@ -106,53 +105,26 @@ fun AddIncomePage(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp),
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Total income summary card
         Card(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = IncomeEmeraldSoft),
-            border = BorderStroke(1.dp, IncomeEmerald.copy(alpha = 0.25f))
-        ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                Text(
-                    text = "Total Recorded Income",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = IncomeEmerald
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = formatCurrency(state.analytics.totalIncome, currency),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White
-                )
-                Text(
-                    text = "${state.analytics.incomeCount} income entries",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = IncomeEmerald.copy(alpha = 0.85f)
-                )
-            }
-        }
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-            border = BorderStroke(1.dp, DarkOutline)
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 Text(
                     text = "Record Income",
                     style = MaterialTheme.typography.titleLarge,
-                    color = Color.White
+                    color = TextWhite
                 )
 
                 OutlinedTextField(
@@ -176,20 +148,16 @@ fun AddIncomePage(
                         onAmountChanged(filtered)
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Income Amount") },
-                    placeholder = { Text("0.00") },
+                    label = { Text("Amount", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("0.00", style = MaterialTheme.typography.titleLarge) },
                     prefix = {
                         Text(
                             text = "$currency ",
                             style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                            color = TextWhite
                         )
                     },
-                    textStyle = MaterialTheme.typography.headlineMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    ),
+                    textStyle = MaterialTheme.typography.titleLarge.copy(color = TextWhite),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
@@ -197,9 +165,9 @@ fun AddIncomePage(
                     ),
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = IncomeEmerald,
-                        focusedLabelColor = IncomeEmerald,
-                        unfocusedBorderColor = DarkOutline
+                        focusedBorderColor = AccentBlue,
+                        focusedLabelColor = AccentBlueText,
+                        unfocusedBorderColor = BorderSubtle
                     )
                 )
 
@@ -213,15 +181,16 @@ fun AddIncomePage(
                         onSourceChanged(newValue.text)
                     },
                     modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Income Category / Source") },
-                    placeholder = { Text("e.g., Salary, Freelance") },
+                    label = { Text("Category", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("Salary, Freelance", style = MaterialTheme.typography.bodyLarge) },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Rounded.AccountBalanceWallet,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            tint = TextMuted
                         )
                     },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.Words,
@@ -235,13 +204,13 @@ fun AddIncomePage(
                     ),
                     shape = RoundedCornerShape(16.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = IncomeEmerald,
-                        focusedLabelColor = IncomeEmerald,
-                        unfocusedBorderColor = DarkOutline
+                        focusedBorderColor = AccentBlue,
+                        focusedLabelColor = AccentBlueText,
+                        unfocusedBorderColor = BorderSubtle
                     )
                 )
 
-                // As-you-type autocomplete suggestions from managed Income categories
+                // As-you-type autocomplete pills from Income categories (min 44dp touch target)
                 AnimatedVisibility(
                     visible = state.incomeSourceSuggestions.isNotEmpty(),
                     enter = fadeIn(animationSpec = tween(140)),
@@ -257,26 +226,31 @@ fun AddIncomePage(
                         state.incomeSourceSuggestions.forEach { suggestion ->
                             Surface(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
+                                    .defaultMinSize(minHeight = 44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
                                     .clickable {
                                         sourceSelection = TextRange(suggestion.length)
                                         onSourceChanged(suggestion)
                                     },
-                                shape = RoundedCornerShape(50),
-                                color = IncomeEmeraldSoft
+                                shape = RoundedCornerShape(12.dp),
+                                color = AccentBlueSoft,
+                                border = BorderStroke(1.dp, AccentBlue)
                             ) {
-                                Text(
-                                    text = suggestion,
-                                    color = IncomeEmerald,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                                )
+                                Box(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = suggestion,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextWhite
+                                    )
+                                }
                             }
                         }
                     }
                 }
 
-                // Configured income categories for quick one-tap selection
                 if (state.incomeCategories.isNotEmpty()) {
                     Row(
                         modifier = Modifier
@@ -293,10 +267,23 @@ fun AddIncomePage(
                                     sourceSelection = TextRange(next.length)
                                     onSourceChanged(next)
                                 },
-                                label = { Text(category.name) },
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                label = {
+                                    Text(
+                                        text = category.name,
+                                        style = MaterialTheme.typography.bodyMedium
+                                    )
+                                },
                                 colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = IncomeEmeraldSoft,
-                                    selectedLabelColor = IncomeEmerald
+                                    selectedContainerColor = AccentBlueSoft,
+                                    selectedLabelColor = TextWhite
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = isSelected,
+                                    borderColor = BorderSubtle,
+                                    selectedBorderColor = AccentBlue
                                 )
                             )
                         }
@@ -308,11 +295,12 @@ fun AddIncomePage(
                         Text(
                             text = state.incomeError.orEmpty(),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = ExpenseCoral
+                            color = AccentBlueText
                         )
                     }
                 }
 
+                // Single primary action
                 Button(
                     onClick = {
                         focusManager.clearFocus()
@@ -321,24 +309,24 @@ fun AddIncomePage(
                     enabled = !state.isSubmittingIncome,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(52.dp),
+                        .height(48.dp),
                     shape = RoundedCornerShape(16.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = IncomeEmerald,
-                        contentColor = BlackCanvas
+                        containerColor = AccentBlue,
+                        contentColor = Color.White,
+                        disabledContainerColor = DarkSurfaceElevated
                     )
                 ) {
                     if (state.isSubmittingIncome) {
                         CircularProgressIndicator(
-                            modifier = Modifier.size(22.dp),
-                            color = BlackCanvas,
-                            strokeWidth = 2.5.dp
+                            modifier = Modifier.size(20.dp),
+                            color = Color.White,
+                            strokeWidth = 2.dp
                         )
                     } else {
                         Text(
                             text = "Add Income",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            style = MaterialTheme.typography.labelLarge
                         )
                     }
                 }

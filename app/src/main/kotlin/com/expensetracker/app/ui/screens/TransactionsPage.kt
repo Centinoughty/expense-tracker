@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -19,14 +20,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowDownward
-import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
@@ -36,6 +33,7 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DateRangePicker
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -55,21 +53,20 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.expensetracker.app.ui.components.formatCurrency
 import com.expensetracker.app.ui.components.formatTimestamp
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.state.TransactionFilter
-import com.expensetracker.app.ui.theme.ActionBlueBright
+import com.expensetracker.app.ui.theme.AccentBlue
+import com.expensetracker.app.ui.theme.AccentBlueSoft
+import com.expensetracker.app.ui.theme.AccentBlueText
+import com.expensetracker.app.ui.theme.BorderSubtle
 import com.expensetracker.app.ui.theme.DarkCardSurface
-import com.expensetracker.app.ui.theme.DarkOutline
-import com.expensetracker.app.ui.theme.ExpenseCoral
-import com.expensetracker.app.ui.theme.ExpenseCoralSoft
-import com.expensetracker.app.ui.theme.IncomeEmerald
-import com.expensetracker.app.ui.theme.IncomeEmeraldSoft
+import com.expensetracker.app.ui.theme.DarkSurfaceElevated
+import com.expensetracker.app.ui.theme.TextMuted
+import com.expensetracker.app.ui.theme.TextWhite
 import com.expensetracker.core.analytics.AnalyticsCalculator
 import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.Transaction
@@ -91,7 +88,6 @@ fun TransactionsPage(
     onDateFilterPresetSelected: (DateFilterPreset) -> Unit,
     onCustomDateRangeSelected: (LocalDate, LocalDate) -> Unit,
     onDeleteTransaction: (Transaction) -> Unit,
-    onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -100,7 +96,6 @@ fun TransactionsPage(
     var showCustomDatePicker by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    // Trigger next DB page load when scrolling near the bottom
     LaunchedEffect(listState, state.hasMoreTransactions, state.transactions.size) {
         snapshotFlow {
             val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
@@ -118,73 +113,83 @@ fun TransactionsPage(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 12.dp)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
     ) {
         if (state.isLoadingTransactions) {
             LinearProgressIndicator(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp),
-                color = ActionBlueBright
+                color = AccentBlue
             )
         }
 
-        // Search (by name, category, amount) & refresh row
+        // Clean full-width search bar
+        OutlinedTextField(
+            value = state.transactionSearchQuery,
+            onValueChange = onSearchQueryChanged,
+            modifier = Modifier
+                .fillMaxWidth()
+                .defaultMinSize(minHeight = 52.dp),
+            placeholder = {
+                Text(
+                    text = "Search by name or category",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+            },
+            leadingIcon = {
+                Icon(Icons.Rounded.Search, contentDescription = null)
+            },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                unfocusedBorderColor = BorderSubtle,
+                focusedBorderColor = AccentBlue,
+                unfocusedContainerColor = DarkCardSurface,
+                focusedContainerColor = DarkCardSurface
+            )
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Type filter chips (min 44dp touch target)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedTextField(
-                value = state.transactionSearchQuery,
-                onValueChange = onSearchQueryChanged,
-                modifier = Modifier.weight(1f),
-                placeholder = { Text("Search by name or category") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Search, contentDescription = null)
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    unfocusedBorderColor = DarkOutline,
-                    focusedBorderColor = ActionBlueBright
-                )
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            IconButton(onClick = onRefresh) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh transactions"
+            TransactionFilter.entries.forEach { filter ->
+                FilterChip(
+                    selected = state.transactionFilter == filter,
+                    onClick = { onFilterSelected(filter) },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    label = {
+                        Text(
+                            text = filter.label,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = AccentBlueSoft,
+                        selectedLabelColor = TextWhite
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = state.transactionFilter == filter,
+                        borderColor = BorderSubtle,
+                        selectedBorderColor = AccentBlue
+                    )
                 )
             }
         }
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Type filter chips + paginated count
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TransactionFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = state.transactionFilter == filter,
-                        onClick = { onFilterSelected(filter) },
-                        label = { Text(filter.label) }
-                    )
-                }
-            }
-            if (state.totalTransactionCount > 0) {
-                Text(
-                    text = "${state.transactions.size}/${state.totalTransactionCount}",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-
-        // Date filter chips (All Dates, Today, This Week, This Month, Custom)
+        // Date filter chips (min 44dp touch target)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -195,7 +200,7 @@ fun TransactionsPage(
             DateFilterPreset.entries.forEach { preset ->
                 val isSelected = state.dateFilterPreset == preset
                 val label = if (preset == DateFilterPreset.CUSTOM &&
-                    state.dateFilterPreset == DateFilterPreset.CUSTOM &&
+                    isSelected &&
                     state.customStartDate != null &&
                     state.customEndDate != null
                 ) {
@@ -212,6 +217,8 @@ fun TransactionsPage(
                             onDateFilterPresetSelected(preset)
                         }
                     },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
                     leadingIcon = if (preset == DateFilterPreset.CUSTOM) {
                         {
                             Icon(
@@ -223,12 +230,27 @@ fun TransactionsPage(
                     } else {
                         null
                     },
-                    label = { Text(label) }
+                    label = {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = AccentBlueSoft,
+                        selectedLabelColor = TextWhite
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = isSelected,
+                        borderColor = BorderSubtle,
+                        selectedBorderColor = AccentBlue
+                    )
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         val items = state.transactions
         if (items.isEmpty() && !state.isLoadingTransactions) {
@@ -241,7 +263,7 @@ fun TransactionsPage(
                 Text(
                     text = "No transactions yet",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = TextMuted
                 )
             }
         } else {
@@ -249,7 +271,7 @@ fun TransactionsPage(
                 state = listState,
                 modifier = Modifier.weight(1f),
                 contentPadding = PaddingValues(vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 items(items, key = { it.id }) { tx ->
                     TransactionRowCard(
@@ -269,7 +291,7 @@ fun TransactionsPage(
                         ) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
-                                color = ActionBlueBright,
+                                color = AccentBlue,
                                 strokeWidth = 2.dp
                             )
                         }
@@ -280,8 +302,15 @@ fun TransactionsPage(
                             modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center
                         ) {
-                            TextButton(onClick = onLoadMore) {
-                                Text("Load more", color = ActionBlueBright)
+                            TextButton(
+                                onClick = onLoadMore,
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            ) {
+                                Text(
+                                    text = "Load more",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = AccentBlueText
+                                )
                             }
                         }
                     }
@@ -297,6 +326,7 @@ fun TransactionsPage(
             confirmButton = {
                 TextButton(
                     enabled = dateRangePickerState.selectedStartDateMillis != null,
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                     onClick = {
                         val startMs = dateRangePickerState.selectedStartDateMillis
                         val endMs = dateRangePickerState.selectedEndDateMillis ?: startMs
@@ -312,12 +342,15 @@ fun TransactionsPage(
                         showCustomDatePicker = false
                     }
                 ) {
-                    Text("Apply", color = ActionBlueBright)
+                    Text("Apply", style = MaterialTheme.typography.labelLarge, color = AccentBlueText)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showCustomDatePicker = false }) {
-                    Text("Cancel")
+                TextButton(
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    onClick = { showCustomDatePicker = false }
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
                 }
             }
         ) {
@@ -326,6 +359,7 @@ fun TransactionsPage(
                 title = {
                     Text(
                         text = "Select Date Range",
+                        style = MaterialTheme.typography.titleLarge,
                         modifier = Modifier.padding(start = 24.dp, top = 16.dp)
                     )
                 },
@@ -340,26 +374,33 @@ fun TransactionsPage(
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             containerColor = DarkCardSurface,
-            title = { Text("Delete transaction?", color = Color.White) },
+            title = {
+                Text("Delete transaction?", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+            },
             text = {
                 Text(
-                    "Remove $label (${formatCurrency(tx.amount, currency)})?",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Remove $label (${formatCurrency(tx.amount, currency)})?",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextMuted
                 )
             },
             confirmButton = {
                 TextButton(
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                     onClick = {
                         onDeleteTransaction(tx)
                         pendingDelete = null
                     }
                 ) {
-                    Text("Delete", color = ExpenseCoral)
+                    Text("Delete", style = MaterialTheme.typography.labelLarge, color = AccentBlueText)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) {
-                    Text("Cancel")
+                TextButton(
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    onClick = { pendingDelete = null }
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
                 }
             }
         )
@@ -373,8 +414,6 @@ private fun TransactionRowCard(
     onDeleteClick: () -> Unit
 ) {
     val isIncome = transaction.type == TransactionType.INCOME
-    val badgeBg = if (isIncome) IncomeEmeraldSoft else ExpenseCoralSoft
-    val badgeTint = if (isIncome) IncomeEmerald else ExpenseCoral
     val primaryLabel = transaction.tagOrSource?.takeIf { it.isNotBlank() }
         ?: if (isIncome) "Income" else AnalyticsCalculator.UNTAGGED_LABEL
     val formattedAmount = if (isIncome) {
@@ -387,26 +426,26 @@ private fun TransactionRowCard(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-        border = BorderStroke(1.dp, DarkOutline)
+        border = BorderStroke(1.dp, BorderSubtle),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(CircleShape)
-                    .background(badgeBg),
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(if (isIncome) AccentBlueSoft else DarkSurfaceElevated),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = if (isIncome) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
-                    contentDescription = null,
-                    tint = badgeTint,
-                    modifier = Modifier.size(20.dp)
+                Text(
+                    text = if (isIncome) "+" else "−",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = if (isIncome) AccentBlueText else TextMuted
                 )
             }
 
@@ -415,41 +454,35 @@ private fun TransactionRowCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = primaryLabel,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = TextWhite,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (!transaction.note.isNullOrBlank()) {
-                    Text(
-                        text = transaction.note.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = formatTimestamp(transaction.createdAt),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
                 )
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(12.dp))
 
             Text(
                 text = formattedAmount,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = badgeTint
+                style = MaterialTheme.typography.labelLarge,
+                color = if (isIncome) AccentBlueText else TextWhite
             )
 
-            IconButton(onClick = onDeleteClick) {
+            IconButton(
+                onClick = onDeleteClick,
+                modifier = Modifier.size(44.dp)
+            ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = "Delete transaction",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = TextMuted
                 )
             }
         }

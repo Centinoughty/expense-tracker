@@ -35,9 +35,9 @@ enum class AnalyticsViewMode(val label: String) {
 enum class SettingsSubPage(val title: String) {
     MENU("Settings"),
     PROFILE("Profile"),
-    CATEGORIES("Category Management"),
-    BUDGETS("Budget Management"),
-    DATABASE("Local Database")
+    CATEGORIES("Categories"),
+    BUDGETS("Budgets"),
+    DATABASE("Database")
 }
 
 data class MainUiState(
@@ -91,6 +91,7 @@ data class MainUiState(
     val nameDraft: String = "",
     val phoneDraft: String = "",
     val currencyDraft: String = "₹",
+    val profileImageDraft: String = "",
     val isSavingProfile: Boolean = false,
     val profileError: String? = null,
     val databaseInfo: LocalDatabaseInfo = LocalDatabaseInfo(),

@@ -10,6 +10,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.Crossfade
@@ -17,6 +18,14 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -29,21 +38,29 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.expensetracker.app.data.BudgetNotificationHelper
 import com.expensetracker.app.data.DatabaseBackupExporter
+import com.expensetracker.app.data.ProfileImageStorage
 import com.expensetracker.app.ui.screens.DetailsHubScreen
 import com.expensetracker.app.ui.screens.QuickExpenseScreen
 import com.expensetracker.app.ui.state.DetailsTab
 import com.expensetracker.app.ui.state.MainViewModel
 import com.expensetracker.app.ui.state.SettingsSubPage
+import com.expensetracker.app.ui.theme.DarkCardSurface
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
+import com.expensetracker.app.ui.theme.TextWhite
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
@@ -76,7 +93,25 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val view = LocalView.current
+
+    val profilePhotoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                ProfileImageStorage.saveProfileImage(context, uri).fold(
+                    onSuccess = { savedPath ->
+                        viewModel.onProfileImageUpdated(savedPath, "Profile photo updated")
+                    },
+                    onFailure = { err ->
+                        viewModel.notifyMessage(err.message ?: "Failed to load selected image")
+                    }
+                )
+            }
+        }
+    }
 
     var hasNotificationPermission by remember {
         mutableStateOf(BudgetNotificationHelper.hasNotificationPermission(context))
@@ -195,8 +230,7 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         state = state,
                         onAmountChanged = viewModel::onExpenseAmountChanged,
                         onTagChanged = viewModel::onExpenseTagChanged,
-                        onSubmitExpense = viewModel::submitExpense,
-                        onFlipToDetails = { showDetailsView = true }
+                        onSubmitExpense = viewModel::submitExpense
                     )
                 } else {
                     DetailsHubScreen(
@@ -204,13 +238,11 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         hasNotificationPermission = hasNotificationPermission,
                         onRequestNotificationPermission = ::requestNotificationPermissionIfNeeded,
                         onSelectTab = viewModel::selectDetailsTab,
-                        onFlipToQuickAdd = { showDetailsView = false },
                         onTransactionFilterSelected = viewModel::onTransactionFilterSelected,
                         onTransactionSearchQueryChanged = viewModel::onTransactionSearchQueryChanged,
                         onDateFilterPresetSelected = viewModel::onDateFilterPresetSelected,
                         onCustomDateRangeSelected = viewModel::onCustomDateRangeSelected,
                         onDeleteTransaction = viewModel::deleteTransaction,
-                        onRefreshTransactions = viewModel::refreshFromDatabase,
                         onLoadMoreTransactions = viewModel::loadNextTransactionsPage,
                         onIncomeAmountChanged = viewModel::onIncomeAmountChanged,
                         onIncomeSourceChanged = viewModel::onIncomeSourceChanged,
@@ -218,6 +250,10 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         onSelectAnalyticsPeriod = viewModel::selectAnalyticsPeriod,
                         onStepAnalyticsPeriod = viewModel::stepAnalyticsPeriod,
                         onSelectAnalyticsViewMode = viewModel::selectAnalyticsViewMode,
+                        onOpenBudgetManagement = {
+                            requestNotificationPermissionIfNeeded()
+                            viewModel.openBudgetManagement()
+                        },
                         onOpenSettingsSubPage = { subPage ->
                             if (subPage == SettingsSubPage.BUDGETS) {
                                 requestNotificationPermissionIfNeeded()
@@ -227,6 +263,15 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         onNameChanged = viewModel::onNameDraftChanged,
                         onPhoneChanged = viewModel::onPhoneDraftChanged,
                         onCurrencyChanged = viewModel::onCurrencyDraftChanged,
+                        onPickProfileImage = {
+                            profilePhotoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                            )
+                        },
+                        onRemoveProfileImage = {
+                            ProfileImageStorage.deleteProfileImage(state.profileImageDraft)
+                            viewModel.onProfileImageUpdated("", "Profile photo removed")
+                        },
                         onSaveProfile = viewModel::saveUserProfile,
                         onSelectCategoryTab = viewModel::selectCategoryManagementTab,
                         onAddCategory = viewModel::addCategory,
@@ -240,6 +285,36 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         onExportBackup = ::triggerBackupExport
                     )
                 }
+            }
+
+            // Single pinned switch button outside Crossfade so it never jerks between views
+            IconButton(
+                onClick = {
+                    focusManager.clearFocus()
+                    showDetailsView = !showDetailsView
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(top = 8.dp, end = 16.dp)
+                    .size(48.dp)
+                    .semantics {
+                        contentDescription = if (showDetailsView) {
+                            "Switch to quick expense view"
+                        } else {
+                            "Switch to details view"
+                        }
+                    },
+                colors = IconButtonDefaults.iconButtonColors(
+                    containerColor = DarkCardSurface,
+                    contentColor = TextWhite
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = "Flip view",
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
     }
