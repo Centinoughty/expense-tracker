@@ -2,10 +2,23 @@ package com.expensetracker.core.model
 
 import java.math.BigDecimal
 import java.time.Instant
+import java.time.LocalDate
 
 enum class TransactionType {
     EXPENSE,
-    INCOME
+    INCOME,
+    TRANSFER
+}
+
+enum class RecurrenceInterval(
+    val label: String,
+    val unitSingular: String,
+    val unitPlural: String
+) {
+    DAILY("Daily", "day", "days"),
+    WEEKLY("Weekly", "week", "weeks"),
+    MONTHLY("Monthly", "month", "months"),
+    YEARLY("Yearly", "year", "years")
 }
 
 enum class StatsPeriod(val label: String) {
@@ -31,10 +44,21 @@ data class PeriodRange(
     val displayLabel: String
 )
 
+data class Account(
+    val id: Long = 0L,
+    val serialNumber: Int,
+    val name: String,
+    val shortName: String,
+    val isDefault: Boolean = false,
+    val balance: BigDecimal = BigDecimal.ZERO,
+    val createdAt: Instant = Instant.now()
+)
+
 /**
  * Represents a single financial entry stored in the local database file.
  * For EXPENSE, [tagOrSource] is an optional spending tag/category (null/blank means untagged).
  * For INCOME, [tagOrSource] is the income source/category (e.g. "Salary", "Freelance").
+ * For TRANSFER, money moves from [accountId] to [targetAccountId].
  */
 data class Transaction(
     val id: Long = 0L,
@@ -42,6 +66,14 @@ data class Transaction(
     val amount: BigDecimal,
     val tagOrSource: String? = null,
     val note: String? = null,
+    val accountId: Long = 1L,
+    val accountSerialNumber: Int = 1,
+    val accountName: String = "Main",
+    val accountShortName: String = "MN",
+    val targetAccountId: Long? = null,
+    val targetAccountSerialNumber: Int? = null,
+    val targetAccountName: String? = null,
+    val targetAccountShortName: String? = null,
     val createdAt: Instant = Instant.now()
 )
 
@@ -115,12 +147,16 @@ data class AnalyticsSummary(
     val totalIncome: BigDecimal = BigDecimal.ZERO,
     val totalExpenses: BigDecimal = BigDecimal.ZERO,
     val netBalance: BigDecimal = BigDecimal.ZERO,
+    val totalTransfers: BigDecimal = BigDecimal.ZERO,
     val topSpendingCategory: TagAnalytics? = null,
     val spendingByTag: List<TagAnalytics> = emptyList(),
     val topIncomeSource: TagAnalytics? = null,
     val incomeBySource: List<TagAnalytics> = emptyList(),
+    val topTransferRoute: TagAnalytics? = null,
+    val transfersByRoute: List<TagAnalytics> = emptyList(),
     val expenseCount: Int = 0,
-    val incomeCount: Int = 0
+    val incomeCount: Int = 0,
+    val transferCount: Int = 0
 )
 
 data class UserSettings(
@@ -134,4 +170,33 @@ data class LocalDatabaseInfo(
     val fileName: String = "expense_tracker.db",
     val filePath: String = "",
     val isReady: Boolean = false
+)
+
+data class RecurringTransaction(
+    val id: Long = 0L,
+    val title: String,
+    val type: TransactionType,
+    val amount: BigDecimal,
+    val interval: RecurrenceInterval,
+    val intervalCount: Int = 1,
+    val nextDueDate: LocalDate,
+    val lastRemindedDate: LocalDate? = null,
+    val accountId: Long = 1L,
+    val accountSerialNumber: Int = 1,
+    val accountName: String = "Main",
+    val accountShortName: String = "MN",
+    val isActive: Boolean = true,
+    val createdAt: Instant = Instant.now()
+) {
+    val patternLabel: String
+        get() = if (intervalCount <= 1) {
+            interval.label
+        } else {
+            "Every $intervalCount ${interval.unitPlural}"
+        }
+}
+
+data class RecurringProcessResult(
+    val createdTransactions: List<Transaction> = emptyList(),
+    val dayBeforeReminders: List<RecurringTransaction> = emptyList()
 )

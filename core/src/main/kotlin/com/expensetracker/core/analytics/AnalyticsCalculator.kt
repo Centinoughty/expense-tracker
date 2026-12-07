@@ -23,6 +23,7 @@ object AnalyticsCalculator {
             type = TransactionType.INCOME,
             fallbackLabel = OTHER_INCOME_LABEL
         )
+        val transferBreakdown = computeTransferBreakdown(transactions)
 
         val totalExpenses = expenseBreakdown.total
         val totalIncome = incomeBreakdown.total
@@ -31,13 +32,60 @@ object AnalyticsCalculator {
             totalIncome = totalIncome,
             totalExpenses = totalExpenses,
             netBalance = totalIncome.subtract(totalExpenses).setScale(2, RoundingMode.HALF_UP),
+            totalTransfers = transferBreakdown.total,
             topSpendingCategory = expenseBreakdown.categories.firstOrNull(),
             spendingByTag = expenseBreakdown.categories,
             topIncomeSource = incomeBreakdown.categories.firstOrNull(),
             incomeBySource = incomeBreakdown.categories,
+            topTransferRoute = transferBreakdown.categories.firstOrNull(),
+            transfersByRoute = transferBreakdown.categories,
             expenseCount = expenseBreakdown.count,
-            incomeCount = incomeBreakdown.count
+            incomeCount = incomeBreakdown.count,
+            transferCount = transferBreakdown.count
         )
+    }
+
+    private fun computeTransferBreakdown(transactions: List<Transaction>): BreakdownResult {
+        var total = BigDecimal.ZERO
+        var count = 0
+        val buckets = LinkedHashMap<String, MutableCategoryBucket>()
+
+        for (tx in transactions) {
+            if (tx.type != TransactionType.TRANSFER) continue
+            total = total.add(tx.amount)
+            count++
+            val routeLabel = "${tx.accountShortName} → ${tx.targetAccountShortName ?: "?"}"
+            val key = routeLabel.lowercase()
+            val bucket = buckets.getOrPut(key) { MutableCategoryBucket(routeLabel) }
+            bucket.total = bucket.total.add(tx.amount)
+            bucket.count++
+        }
+
+        val scaledTotal = total.setScale(2, RoundingMode.HALF_UP)
+        val routes = if (scaledTotal > BigDecimal.ZERO) {
+            buckets.values
+                .map { bucket ->
+                    val ratio = bucket.total
+                        .multiply(BigDecimal(100))
+                        .divide(scaledTotal, 2, RoundingMode.HALF_UP)
+                        .toFloat()
+                    TagAnalytics(
+                        label = bucket.displayLabel,
+                        totalAmount = bucket.total.setScale(2, RoundingMode.HALF_UP),
+                        percentageOfTotal = ratio,
+                        transactionCount = bucket.count
+                    )
+                }
+                .sortedWith(
+                    compareByDescending<TagAnalytics> { it.totalAmount }
+                        .thenByDescending { it.transactionCount }
+                        .thenBy { it.label }
+                )
+        } else {
+            emptyList()
+        }
+
+        return BreakdownResult(scaledTotal, count, routes)
     }
 
     private fun computeCategoryBreakdown(

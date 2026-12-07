@@ -66,4 +66,31 @@ class AnalyticsCalculatorTest {
         assertEquals(listOf("Food", "Fast Food"), AnalyticsCalculator.filterTagSuggestions(stored, "fo"))
         assertEquals(listOf("Fast Food"), AnalyticsCalculator.filterTagSuggestions(stored, "food"))
     }
+
+    @Test
+    fun `compute separates transfer volume and route breakdown from expenses and income`() {
+        val transactions = listOf(
+            Transaction(id = 1, type = TransactionType.INCOME, amount = BigDecimal("1000.00"), tagOrSource = "Salary"),
+            Transaction(id = 2, type = TransactionType.EXPENSE, amount = BigDecimal("200.00"), tagOrSource = "Food"),
+            Transaction(
+                id = 3,
+                type = TransactionType.TRANSFER,
+                amount = BigDecimal("300.00"),
+                accountId = 1L,
+                accountSerialNumber = 1,
+                accountShortName = "MN",
+                targetAccountId = 2L,
+                targetAccountSerialNumber = 2,
+                targetAccountShortName = "SB"
+            )
+        )
+
+        val summary = AnalyticsCalculator.compute(transactions)
+        assertEquals(BigDecimal("1000.00"), summary.totalIncome)
+        assertEquals(BigDecimal("200.00"), summary.totalExpenses)
+        assertEquals(BigDecimal("800.00"), summary.netBalance)
+        assertEquals(BigDecimal("300.00"), summary.totalTransfers)
+        assertEquals(1, summary.transferCount)
+        assertEquals("MN → SB", summary.topTransferRoute?.label)
+    }
 }

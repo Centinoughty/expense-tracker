@@ -10,7 +10,7 @@ import java.math.RoundingMode
 
 object BudgetAlertEvaluator {
 
-    val THRESHOLDS = listOf(50, 75, 90, 100)
+    val THRESHOLDS = listOf(80, 100)
     const val OVERALL_KEY = "__overall__"
 
     fun budgetKey(categoryName: String?): String {
@@ -60,7 +60,7 @@ object BudgetAlertEvaluator {
     }
 
     /**
-     * Evaluates newly triggered budget warnings at 50%, 75%, 90%, and 100%.
+     * Evaluates newly triggered budget warnings only at 80% and 100%.
      *
      * Rule: If the overall monthly budget is crossed (>= 100%), ONLY the overall warning is returned
      * and all other warnings (lower overall thresholds and category warnings) are hidden.
@@ -112,7 +112,7 @@ object BudgetAlertEvaluator {
 
         val alerts = mutableListOf<BudgetAlert>()
 
-        // Check overall budget thresholds below 100% (50%, 75%, 90%)
+        // Check overall budget threshold below 100% (80%)
         if (overallProgress != null && overallProgress.budget.monthlyLimit > BigDecimal.ZERO) {
             findHighestNewThresholdAlert(
                 progress = overallProgress,

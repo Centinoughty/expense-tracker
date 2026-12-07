@@ -88,6 +88,34 @@ object InputValidator {
         return ValidationResult.Valid(trimmed)
     }
 
+    fun validateAccountName(rawName: String): ValidationResult<String> {
+        val trimmed = rawName.trim()
+        if (trimmed.isEmpty()) {
+            return ValidationResult.Invalid("Wallet name cannot be empty")
+        }
+        if (trimmed.length > 40) {
+            return ValidationResult.Invalid("Wallet name must be at most 40 characters")
+        }
+        return ValidationResult.Valid(trimmed)
+    }
+
+    fun normalizeAccountShortName(rawShort: String, fullName: String): ValidationResult<String> {
+        val trimmed = rawShort.trim().uppercase()
+        if (trimmed.length > 8) {
+            return ValidationResult.Invalid("Short name must be at most 8 characters")
+        }
+        if (trimmed.isNotEmpty()) {
+            return ValidationResult.Valid(trimmed)
+        }
+        val words = fullName.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val autoAcronym = when {
+            words.size >= 2 -> words.take(4).map { it.first().uppercaseChar() }.joinToString("")
+            words.size == 1 -> words.first().take(3).uppercase()
+            else -> "WL"
+        }
+        return ValidationResult.Valid(autoAcronym)
+    }
+
     fun normalizeOptionalNote(rawNote: String?): ValidationResult<String?> {
         val trimmed = rawNote?.trim().orEmpty()
         if (trimmed.isEmpty()) {
