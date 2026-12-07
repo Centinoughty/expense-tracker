@@ -58,7 +58,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -75,6 +74,7 @@ import com.expensetracker.app.ui.theme.AccentBlueText
 import com.expensetracker.app.ui.theme.BlackCanvas
 import com.expensetracker.app.ui.theme.BorderSubtle
 import com.expensetracker.app.ui.theme.DarkCardSurface
+import com.expensetracker.app.ui.theme.PoppinsFontFamily
 import com.expensetracker.app.ui.theme.TextMuted
 import com.expensetracker.app.ui.theme.TextWhite
 
@@ -114,7 +114,7 @@ fun QuickExpenseScreen(
     }
 
     val amountTextStyle = TextStyle(
-        fontFamily = FontFamily.SansSerif,
+        fontFamily = PoppinsFontFamily,
         color = TextWhite,
         fontSize = 48.sp,
         fontWeight = FontWeight.Bold

@@ -12,10 +12,11 @@ val BorderSubtle = Color(0xFF242429)
 val TextWhite = Color(0xFFFFFFFF)
 val TextMuted = Color(0xFF8E8E93)
 
-// Single primary accent color (Electric Blue)
+// Single primary accent color (Electric Blue) & semantic income color
 val AccentBlue = Color(0xFF2563EB)
 val AccentBlueSoft = Color(0xFF14223D)
 val AccentBlueText = Color(0xFF60A5FA)
+val IncomeGreen = Color(0xFF22C55E)
 
 // Monochromatic blue shades for chart differentiation using the single accent
 val MonochromeAccentPalette = listOf(
