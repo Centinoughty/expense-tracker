@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Settings
@@ -187,21 +186,17 @@ fun DetailsHubScreen(
                 .imePadding()
         ) {
             when (state.selectedDetailsTab) {
-                DetailsTab.TRANSACTIONS -> TransactionsPage(
+                DetailsTab.MONEY -> MoneyPage(
                     state = state,
+                    onIncomeAmountChanged = onIncomeAmountChanged,
+                    onIncomeSourceChanged = onIncomeSourceChanged,
+                    onSubmitIncome = onSubmitIncome,
                     onFilterSelected = onTransactionFilterSelected,
                     onSearchQueryChanged = onTransactionSearchQueryChanged,
                     onDateFilterPresetSelected = onDateFilterPresetSelected,
                     onCustomDateRangeSelected = onCustomDateRangeSelected,
                     onDeleteTransaction = onDeleteTransaction,
                     onLoadMore = onLoadMoreTransactions
-                )
-
-                DetailsTab.ADD_INCOME -> AddIncomePage(
-                    state = state,
-                    onAmountChanged = onIncomeAmountChanged,
-                    onSourceChanged = onIncomeSourceChanged,
-                    onSubmitIncome = onSubmitIncome
                 )
 
                 DetailsTab.ANALYTICS -> AnalyticsPage(
@@ -237,8 +232,7 @@ fun DetailsHubScreen(
 }
 
 private fun tabIcon(tab: DetailsTab): ImageVector = when (tab) {
-    DetailsTab.TRANSACTIONS -> Icons.AutoMirrored.Rounded.ReceiptLong
-    DetailsTab.ADD_INCOME -> Icons.Rounded.AccountBalanceWallet
+    DetailsTab.MONEY -> Icons.Rounded.AccountBalanceWallet
     DetailsTab.ANALYTICS -> Icons.Rounded.BarChart
     DetailsTab.SETTINGS -> Icons.Rounded.Settings
 }

@@ -56,11 +56,11 @@ class MainViewModelTest {
     @Test
     fun `default second view tab order, settings menu, and analytics defaults match requirements`() {
         assertEquals(
-            listOf(DetailsTab.TRANSACTIONS, DetailsTab.ADD_INCOME, DetailsTab.ANALYTICS, DetailsTab.SETTINGS),
+            listOf(DetailsTab.MONEY, DetailsTab.ANALYTICS, DetailsTab.SETTINGS),
             DetailsTab.entries
         )
         val vm = MainViewModel(FakeExpenseRepository(), FakeConfigStore(), autoLoadOnStart = false)
-        assertEquals(DetailsTab.TRANSACTIONS, vm.uiState.value.selectedDetailsTab)
+        assertEquals(DetailsTab.MONEY, vm.uiState.value.selectedDetailsTab)
         assertEquals(SettingsSubPage.MENU, vm.uiState.value.settingsSubPage)
         assertEquals(StatsPeriod.MONTHLY, vm.uiState.value.analyticsPeriod)
         assertEquals(AnalyticsViewMode.EXPENSE, vm.uiState.value.analyticsViewMode)

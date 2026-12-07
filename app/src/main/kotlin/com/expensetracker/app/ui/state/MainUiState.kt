@@ -15,8 +15,7 @@ import com.expensetracker.core.model.UserSettings
 import java.time.LocalDate
 
 enum class DetailsTab(val title: String, val navLabel: String) {
-    TRANSACTIONS("History", "History"),
-    ADD_INCOME("Add Income", "Income"),
+    MONEY("Money", "Money"),
     ANALYTICS("Analytics", "Analytics"),
     SETTINGS("Settings", "Settings")
 }
@@ -97,8 +96,8 @@ data class MainUiState(
     val databaseInfo: LocalDatabaseInfo = LocalDatabaseInfo(),
     val isExportingBackup: Boolean = false,
 
-    // Navigation inside View 2 (default History)
-    val selectedDetailsTab: DetailsTab = DetailsTab.TRANSACTIONS
+    // Navigation inside View 2 (default Money)
+    val selectedDetailsTab: DetailsTab = DetailsTab.MONEY
 ) {
     val tagSuggestions: List<String>
         get() = AnalyticsCalculator.filterTagSuggestions(

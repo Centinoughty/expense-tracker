@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,10 +28,13 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -59,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
@@ -157,28 +162,26 @@ private fun SettingsHeadingsMenu(
     modifier: Modifier = Modifier
 ) {
     val entries = listOf(
-        "Profile" to SettingsSubPage.PROFILE,
-        "Category Management" to SettingsSubPage.CATEGORIES,
-        "Budget Management" to SettingsSubPage.BUDGETS,
-        "Local Database & Backup" to SettingsSubPage.DATABASE
+        Triple("Profile", Icons.Rounded.Person, SettingsSubPage.PROFILE),
+        Triple("Category Management", Icons.Rounded.Category, SettingsSubPage.CATEGORIES),
+        Triple("Budget Management", Icons.Rounded.AccountBalanceWallet, SettingsSubPage.BUDGETS),
+        Triple("Local Database & Backup", Icons.Rounded.Storage, SettingsSubPage.DATABASE)
     )
 
     Column(
         modifier = modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
+            .padding(vertical = 8.dp)
     ) {
-        entries.forEachIndexed { index, (label, subPage) ->
+        entries.forEach { (label, icon, subPage) ->
             SettingsTableRow(
                 title = label,
+                icon = icon,
                 onClick = { onOpenSubPage(subPage) }
             )
-            if (index < entries.lastIndex) {
-                HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
-            }
         }
 
-        HorizontalDivider(color = BorderSubtle, thickness = 1.dp)
         Spacer(modifier = Modifier.height(20.dp))
 
         Text(
@@ -193,6 +196,7 @@ private fun SettingsHeadingsMenu(
 @Composable
 private fun SettingsTableRow(
     title: String,
+    icon: ImageVector,
     onClick: () -> Unit
 ) {
     Row(
@@ -200,15 +204,27 @@ private fun SettingsTableRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 56.dp)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 16.dp),
+            .padding(horizontal = 16.dp, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
-            color = TextWhite
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = TextMuted,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(modifier = Modifier.width(16.dp))
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
+                color = TextWhite
+            )
+        }
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
