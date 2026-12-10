@@ -14,6 +14,9 @@ import com.expensetracker.core.model.Budget
 import com.expensetracker.core.model.BudgetAlert
 import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.DateFilterPreset
+import com.expensetracker.core.model.DebtBorrowing
+import com.expensetracker.core.model.DebtDirection
+import com.expensetracker.core.model.DebtRepayment
 import com.expensetracker.core.model.LocalDatabaseInfo
 import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.RecurringProcessResult
@@ -23,6 +26,7 @@ import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionPage
 import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.model.UserSettings
+import com.expensetracker.core.validation.InputValidator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -98,24 +102,26 @@ class MainViewModelTest {
         val store = FakeConfigStore()
         val vm = MainViewModel(repo, store, autoLoadOnStart = false)
 
-        vm.addCategory("Groceries", TransactionType.EXPENSE)
-        vm.addCategory("Salary", TransactionType.INCOME)
+        vm.addCategory(" - Fast Food - ", TransactionType.EXPENSE)
+        vm.addCategory("Side Hustle", TransactionType.INCOME)
         advanceUntilIdle()
 
-        assertEquals(listOf("Groceries"), vm.uiState.value.expenseCategories.map { it.name })
-        assertEquals(listOf("Salary"), vm.uiState.value.incomeCategories.map { it.name })
+        assertEquals(listOf("fast-food"), vm.uiState.value.expenseCategories.map { it.name })
+        assertEquals(listOf("side-hustle"), vm.uiState.value.incomeCategories.map { it.name })
 
-        vm.onExpenseTagChanged("gro")
-        assertEquals(listOf("Groceries"), vm.uiState.value.tagSuggestions)
+        vm.onExpenseTagChanged("Fast ")
+        assertEquals("fast-", vm.uiState.value.expenseTagInput)
+        assertEquals(listOf("fast-food"), vm.uiState.value.tagSuggestions)
 
-        vm.onIncomeSourceChanged("sal")
-        assertEquals(listOf("Salary"), vm.uiState.value.incomeSourceSuggestions)
+        vm.onIncomeSourceChanged("Side ")
+        assertEquals("side-", vm.uiState.value.incomeSourceInput)
+        assertEquals(listOf("side-hustle"), vm.uiState.value.incomeSourceSuggestions)
 
         // Edit and delete category
         val groceryId = vm.uiState.value.expenseCategories.first().id
-        vm.updateCategory(groceryId, "Supermarket")
+        vm.updateCategory(groceryId, "Super Market ")
         advanceUntilIdle()
-        assertEquals(listOf("Supermarket"), vm.uiState.value.expenseCategories.map { it.name })
+        assertEquals(listOf("super-market"), vm.uiState.value.expenseCategories.map { it.name })
 
         vm.deleteCategory(groceryId)
         advanceUntilIdle()
@@ -313,12 +319,12 @@ class MainViewModelTest {
         vm.onTransactionFilterSelected(TransactionFilter.EXPENSE)
         advanceUntilIdle()
         assertEquals(1, vm.uiState.value.transactions.size)
-        assertEquals("Lunch", vm.uiState.value.transactions.first().tagOrSource)
+        assertEquals("lunch", vm.uiState.value.transactions.first().tagOrSource)
 
         vm.onTransactionFilterSelected(TransactionFilter.INCOME)
         advanceUntilIdle()
         assertEquals(1, vm.uiState.value.transactions.size)
-        assertEquals("Freelance", vm.uiState.value.transactions.first().tagOrSource)
+        assertEquals("freelance", vm.uiState.value.transactions.first().tagOrSource)
         assertTrue(vm.uiState.value.databaseInfo.isReady)
     }
 
@@ -474,6 +480,212 @@ class MainViewModelTest {
         assertNull(vm.uiState.value.selectedQuickAccountId)
     }
 
+    @Test
+    fun `debt account tracks multiple borrowings, partial repayments, settlements, wallet deductions, and excludes repayments from expenses`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        // Debt Account is built-in & permanently active, never included in home activeRegularAccounts
+        assertTrue(vm.uiState.value.debtAccount.isDebt)
+        assertTrue(vm.uiState.value.debtAccount.isActive)
+        assertTrue(vm.uiState.value.activeRegularAccounts.none { it.isDebt })
+
+        // Fund wallets
+        vm.addAccount("Savings Bank", "SB")
+        advanceUntilIdle()
+        val mainWallet = vm.uiState.value.accounts[0]
+        val savingsWallet = vm.uiState.value.accounts[1]
+        vm.onIncomeAmountChanged("2000")
+        vm.submitIncome(accountId = mainWallet.id)
+        vm.onIncomeAmountChanged("1500")
+        vm.submitIncome(accountId = savingsWallet.id)
+        advanceUntilIdle()
+
+        // Add two separate borrowings from the same source "Alex"
+        val borrowDate1 = LocalDate.of(2026, 12, 1)
+        val dueDate1 = LocalDate.of(2026, 12, 20)
+        val borrowDate2 = LocalDate.of(2026, 12, 5)
+        vm.addDebtBorrowing("Alex", "1000", borrowDate1, dueDate1, "Rent split")
+        advanceUntilIdle()
+        vm.addDebtBorrowing("Alex", "500", borrowDate2, null, "Dinner")
+        advanceUntilIdle()
+
+        assertEquals(2, vm.uiState.value.debtBorrowings.size)
+        assertEquals(BigDecimal("1500.00"), vm.uiState.value.debtAccount.balance)
+
+        val firstBorrowing = vm.uiState.value.debtBorrowings.first { it.amount == BigDecimal("1000.00") }
+        val secondBorrowing = vm.uiState.value.debtBorrowings.first { it.amount == BigDecimal("500.00") }
+
+        // Partial repayment of 400 from Main wallet against first borrowing
+        vm.recordDebtRepayment(
+            borrowingId = firstBorrowing.id,
+            accountId = mainWallet.id,
+            rawAmount = "400",
+            repaymentDate = LocalDate.of(2026, 12, 8),
+            rawNote = "First installment"
+        )
+        advanceUntilIdle()
+
+        val afterPartial = vm.uiState.value.debtBorrowings.first { it.id == firstBorrowing.id }
+        assertFalse(afterPartial.isSettled)
+        assertEquals(BigDecimal("400.00"), afterPartial.repaidAmount)
+        assertEquals(BigDecimal("600.00"), afterPartial.remainingAmount)
+        assertEquals(1, afterPartial.repayments.size)
+        assertEquals(BigDecimal("1100.00"), vm.uiState.value.debtAccount.balance)
+        assertEquals(BigDecimal("1600.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
+
+        // Full settlement of remaining 600 on first borrowing from Savings Bank
+        vm.recordDebtRepayment(
+            borrowingId = firstBorrowing.id,
+            accountId = savingsWallet.id,
+            rawAmount = "600",
+            repaymentDate = LocalDate.of(2026, 12, 10),
+            rawNote = "Settled in full"
+        )
+        advanceUntilIdle()
+
+        val afterSettle = vm.uiState.value.debtBorrowings.first { it.id == firstBorrowing.id }
+        assertTrue(afterSettle.isSettled)
+        assertEquals(BigDecimal("0.00"), afterSettle.remainingAmount)
+        assertEquals(2, afterSettle.repayments.size)
+        assertFalse(vm.uiState.value.debtBorrowings.first { it.id == secondBorrowing.id }.isSettled)
+        assertEquals(BigDecimal("500.00"), vm.uiState.value.debtAccount.balance)
+        assertEquals(BigDecimal("900.00"), vm.uiState.value.accounts.first { it.id == savingsWallet.id }.balance)
+
+        // Debt repayments MUST NOT count as ordinary expenses
+        assertEquals(BigDecimal("0.00"), vm.uiState.value.analytics.totalExpenses)
+        assertEquals(BigDecimal("1000.00"), vm.uiState.value.analytics.totalDebtRepayments)
+        assertEquals(2, vm.uiState.value.analytics.debtRepaymentCount)
+        assertEquals(2, vm.uiState.value.allDebtRepayments.size)
+
+        // Lend money to Alex -> grouped under the same source "Alex" alongside borrowings!
+        vm.addDebtBorrowing(
+            rawSourceName = "Alex",
+            rawAmount = "300",
+            borrowDate = LocalDate.of(2026, 12, 10),
+            dueDate = LocalDate.of(2026, 12, 25),
+            rawNote = "Cab fare",
+            direction = DebtDirection.LENT,
+            accountId = mainWallet.id
+        )
+        advanceUntilIdle()
+
+        assertEquals(BigDecimal("1300.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
+        assertEquals(BigDecimal("500.00"), vm.uiState.value.totalBorrowedOutstanding)
+        assertEquals(BigDecimal("300.00"), vm.uiState.value.totalLentOutstanding)
+
+        val groups = vm.uiState.value.groupedDebtEntries(vm.uiState.value.debtBorrowings)
+        assertEquals(1, groups.size)
+        assertEquals("Alex", groups.first().sourceName)
+        assertEquals(2, groups.first().borrowedCount)
+        assertEquals(1, groups.first().lentCount)
+
+        // Receive collection from Alex into Savings Bank
+        val lentEntry = vm.uiState.value.debtBorrowings.first { it.direction == DebtDirection.LENT }
+        vm.recordDebtRepayment(
+            borrowingId = lentEntry.id,
+            accountId = savingsWallet.id,
+            rawAmount = "300",
+            repaymentDate = LocalDate.of(2026, 12, 10),
+            rawNote = "Paid back"
+        )
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.debtBorrowings.first { it.id == lentEntry.id }.isSettled)
+        assertEquals(BigDecimal("1200.00"), vm.uiState.value.accounts.first { it.id == savingsWallet.id }.balance)
+        assertEquals(BigDecimal("0.00"), vm.uiState.value.totalLentOutstanding)
+        assertEquals(BigDecimal("0.00"), vm.uiState.value.analytics.totalExpenses)
+
+        // Inline Profile Name save & Security currency save work independently
+        vm.saveUserName("Nadeem")
+        vm.updateCurrencySymbol("$")
+        advanceUntilIdle()
+        assertEquals("Nadeem", vm.uiState.value.userSettings.userName)
+        assertEquals("$", vm.uiState.value.userSettings.currencySymbol)
+    }
+
+    @Test
+    fun `account deactivation preserves balance and history, hides from active flows, pauses recurring, and reactivates cleanly`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        vm.addAccount("Travel Wallet", "TRV")
+        advanceUntilIdle()
+        val mainWallet = vm.uiState.value.accounts[0]
+        val travelWallet = vm.uiState.value.accounts[1]
+
+        // Fund Travel Wallet and add an expense + recurring transaction on it
+        vm.onIncomeAmountChanged("800")
+        vm.submitIncome(accountId = travelWallet.id)
+        vm.selectQuickAccount(travelWallet.id)
+        vm.onExpenseAmountChanged("125")
+        vm.onExpenseTagChanged("Train")
+        vm.submitExpense()
+        advanceUntilIdle()
+
+        val today = LocalDate.of(2026, 12, 10)
+        vm.addRecurringTransaction(
+            title = "Metro Pass",
+            type = TransactionType.EXPENSE,
+            rawAmount = "50",
+            interval = RecurrenceInterval.MONTHLY,
+            intervalCount = 1,
+            startDate = today.plusDays(1),
+            accountId = travelWallet.id,
+            today = today
+        )
+        advanceUntilIdle()
+
+        assertEquals(BigDecimal("675.00"), vm.uiState.value.accounts.first { it.id == travelWallet.id }.balance)
+        assertTrue(vm.uiState.value.recurringTransactions.first().isActive)
+
+        // Built-in Debt Account cannot be deactivated
+        vm.setAccountActive(vm.uiState.value.debtAccount.id, false)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.debtAccount.isActive)
+        assertTrue(vm.uiState.value.accountError != null)
+
+        // Deactivate Travel Wallet
+        vm.setAccountActive(travelWallet.id, false)
+        advanceUntilIdle()
+
+        // Balance preserved, moved to Inactive section, removed from activeRegularAccounts & quick selector
+        assertTrue(vm.uiState.value.activeRegularAccounts.none { it.id == travelWallet.id })
+        val inactiveTravel = vm.uiState.value.inactiveRegularAccounts.first { it.id == travelWallet.id }
+        assertEquals(BigDecimal("675.00"), inactiveTravel.balance)
+        assertEquals(mainWallet.id, vm.uiState.value.activeAccount.id)
+
+        // Associated recurring transaction is paused & will NOT execute when due date arrives
+        assertFalse(vm.uiState.value.recurringTransactions.first().isActive)
+        vm.processDueRecurring(today = today.plusDays(1))
+        advanceUntilIdle()
+        assertEquals(BigDecimal("675.00"), vm.uiState.value.inactiveRegularAccounts.first { it.id == travelWallet.id }.balance)
+
+        // Cannot deactivate last remaining active regular wallet (Main)
+        vm.setAccountActive(mainWallet.id, false)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.activeRegularAccounts.any { it.id == mainWallet.id })
+
+        // Account details still loads historical transactions for deactivated account
+        vm.loadAccountDetails(inactiveTravel)
+        advanceUntilIdle()
+        assertEquals(2, vm.uiState.value.accountDetailsTransactions.size)
+
+        // Reactivate Travel Wallet -> back in active list and recurring rule resumed
+        vm.setAccountActive(travelWallet.id, true)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.activeRegularAccounts.any { it.id == travelWallet.id })
+        assertTrue(vm.uiState.value.inactiveRegularAccounts.none { it.id == travelWallet.id })
+        assertTrue(vm.uiState.value.recurringTransactions.first().isActive)
+        assertEquals(BigDecimal("675.00"), vm.uiState.value.activeRegularAccounts.first { it.id == travelWallet.id }.balance)
+    }
+
     private class FakeConfigStore : LocalConfigStore {
         private var settings = UserSettings()
         private var pin: String? = null
@@ -515,18 +727,24 @@ class MainViewModelTest {
         private var nextRecurringId = 1L
         private var nextAccountId = 2L
         private var nextAccountSerial = 2
+        private var nextBorrowingId = 1L
+        private var nextRepaymentId = 1L
         private val items = mutableListOf<Transaction>()
         private val categories = mutableListOf<Category>()
         private val budgets = mutableListOf<Budget>()
         private val recurringRules = mutableListOf<RecurringTransaction>()
+        private val debtBorrowings = mutableListOf<DebtBorrowing>()
+        private val debtRepayments = mutableListOf<DebtRepayment>()
+        private val debtAccountId = 999L
         private val accounts = mutableListOf(
-            Account(id = 1L, serialNumber = 1, name = "Main", shortName = "MN", isDefault = true)
+            Account(id = 1L, serialNumber = 1, name = "Main", shortName = "MN", isDefault = true),
+            Account(id = 999L, serialNumber = 0, name = "Debt Account", shortName = "DEBT", isDefault = false, isActive = true, isDebt = true)
         )
         private val notifiedByMonth = mutableMapOf<String, MutableSet<String>>()
         private var settings = UserSettings()
 
         fun insertDatedExpense(amount: BigDecimal, tag: String, date: LocalDate) {
-            val acc = accounts.first()
+            val acc = accounts.first { !it.isDebt }
             items.add(
                 0,
                 Transaction(
@@ -558,7 +776,7 @@ class MainViewModelTest {
             accountId: Long,
             createdAt: Instant
         ): Result<Transaction> {
-            val cleanTag = tag?.trim()?.takeIf { it.isNotEmpty() }
+            val cleanTag = InputValidator.normalizeCategoryName(tag).ifEmpty { null }
             val acc = accounts.firstOrNull { it.id == accountId } ?: accounts.first()
             val tx = Transaction(
                 id = nextId++,
@@ -586,7 +804,7 @@ class MainViewModelTest {
             accountId: Long,
             createdAt: Instant
         ): Result<Transaction> {
-            val clean = source?.trim()?.takeIf { it.isNotEmpty() }
+            val clean = InputValidator.normalizeCategoryName(source).ifEmpty { null }
             val acc = accounts.firstOrNull { it.id == accountId } ?: accounts.first()
             val tx = Transaction(
                 id = nextId++,
@@ -642,11 +860,16 @@ class MainViewModelTest {
             typeFilter: TransactionType?,
             searchQuery: String?,
             startInclusive: Instant?,
-            endExclusive: Instant?
+            endExclusive: Instant?,
+            typesFilter: Collection<TransactionType>?
         ): Result<TransactionPage> {
             val query = searchQuery?.trim()?.lowercase().orEmpty()
             val filtered = items.filter { tx ->
-                val matchesType = typeFilter == null || tx.type == typeFilter
+                val matchesType = when {
+                    !typesFilter.isNullOrEmpty() -> tx.type in typesFilter
+                    typeFilter != null -> tx.type == typeFilter
+                    else -> true
+                }
                 val matchesStart = startInclusive == null || !tx.createdAt.isBefore(startInclusive)
                 val matchesEnd = endExclusive == null || tx.createdAt.isBefore(endExclusive)
                 val matchesQuery = query.isEmpty() ||
@@ -689,14 +912,14 @@ class MainViewModelTest {
         }
 
         override suspend fun addCategory(name: String, type: TransactionType): Result<Category> {
-            val cat = Category(nextCategoryId++, name.trim(), type)
+            val cat = Category(nextCategoryId++, InputValidator.normalizeCategoryName(name), type)
             categories.add(cat)
             return Result.success(cat)
         }
 
         override suspend fun updateCategory(id: Long, newName: String): Result<Category> {
             val idx = categories.indexOfFirst { it.id == id }
-            val updated = categories[idx].copy(name = newName.trim())
+            val updated = categories[idx].copy(name = InputValidator.normalizeCategoryName(newName))
             categories[idx] = updated
             return Result.success(updated)
         }
@@ -731,19 +954,32 @@ class MainViewModelTest {
         }
 
         override suspend fun getAccounts(): Result<List<Account>> {
+            val totalDebt = debtBorrowings
+                .filter { it.direction == DebtDirection.BORROWED }
+                .fold(BigDecimal.ZERO) { acc, b ->
+                    val repaid = debtRepayments.filter { it.borrowingId == b.id }
+                        .fold(BigDecimal.ZERO) { rAcc, r -> rAcc.add(r.amount) }
+                    acc.add(b.amount.subtract(repaid).max(BigDecimal.ZERO))
+                }.setScale(2)
             val mapped = accounts.map { acc ->
-                var bal = BigDecimal.ZERO
-                items.forEach { tx ->
-                    when (tx.type) {
-                        TransactionType.INCOME -> if (tx.accountId == acc.id) bal = bal.add(tx.amount)
-                        TransactionType.EXPENSE -> if (tx.accountId == acc.id) bal = bal.subtract(tx.amount)
-                        TransactionType.TRANSFER -> {
-                            if (tx.accountId == acc.id) bal = bal.subtract(tx.amount)
-                            if (tx.targetAccountId == acc.id) bal = bal.add(tx.amount)
+                if (acc.isDebt) {
+                    acc.copy(balance = totalDebt)
+                } else {
+                    var bal = BigDecimal.ZERO
+                    items.forEach { tx ->
+                        when (tx.type) {
+                            TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
+                                if (tx.accountId == acc.id) bal = bal.add(tx.amount)
+                            TransactionType.EXPENSE, TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING ->
+                                if (tx.accountId == acc.id) bal = bal.subtract(tx.amount)
+                            TransactionType.TRANSFER -> {
+                                if (tx.accountId == acc.id) bal = bal.subtract(tx.amount)
+                                if (tx.targetAccountId == acc.id) bal = bal.add(tx.amount)
+                            }
                         }
                     }
+                    acc.copy(balance = bal.setScale(2))
                 }
-                acc.copy(balance = bal)
             }
             return Result.success(mapped)
         }
@@ -768,24 +1004,198 @@ class MainViewModelTest {
         }
 
         override suspend fun setDefaultAccount(id: Long): Result<Unit> {
+            val target = accounts.first { it.id == id }
+            if (target.isDebt || !target.isActive) {
+                return Result.failure(IllegalArgumentException("Only active regular accounts can be set as default"))
+            }
             for (i in accounts.indices) {
                 accounts[i] = accounts[i].copy(isDefault = accounts[i].id == id)
             }
             return Result.success(Unit)
         }
 
+        override suspend fun setAccountActive(id: Long, isActive: Boolean): Result<Account> {
+            val idx = accounts.indexOfFirst { it.id == id }
+            if (idx < 0) return Result.failure(IllegalArgumentException("Account not found"))
+            val target = accounts[idx]
+            if (target.isDebt) {
+                return Result.failure(IllegalArgumentException("Built-in Debt Account remains permanently active"))
+            }
+            if (!isActive) {
+                val otherActive = accounts.filter { !it.isDebt && it.isActive && it.id != id }
+                if (otherActive.isEmpty()) {
+                    return Result.failure(IllegalArgumentException("At least one regular account must remain active"))
+                }
+                accounts[idx] = target.copy(isActive = false, isDefault = false)
+                if (target.isDefault) {
+                    val promoteIdx = accounts.indexOfFirst { it.id == otherActive.first().id }
+                    accounts[promoteIdx] = accounts[promoteIdx].copy(isDefault = true)
+                }
+                for (rIdx in recurringRules.indices) {
+                    if (recurringRules[rIdx].accountId == id) {
+                        recurringRules[rIdx] = recurringRules[rIdx].copy(isActive = false)
+                    }
+                }
+            } else {
+                accounts[idx] = target.copy(isActive = true)
+                for (rIdx in recurringRules.indices) {
+                    if (recurringRules[rIdx].accountId == id) {
+                        recurringRules[rIdx] = recurringRules[rIdx].copy(isActive = true)
+                    }
+                }
+            }
+            return Result.success(accounts[idx])
+        }
+
         override suspend fun reorderAccounts(orderedIds: List<Long>): Result<Unit> {
-            val byId = accounts.associateBy { it.id }
-            val reordered = orderedIds.mapNotNull { byId[it] } + accounts.filterNot { it.id in orderedIds }
+            val regular = accounts.filter { !it.isDebt }
+            val debt = accounts.filter { it.isDebt }
+            val byId = regular.associateBy { it.id }
+            val reordered = orderedIds.mapNotNull { byId[it] } + regular.filterNot { it.id in orderedIds }
             accounts.clear()
             reordered.forEachIndexed { idx, acc ->
                 accounts.add(acc.copy(serialNumber = idx + 1))
             }
+            accounts.addAll(debt)
             return Result.success(Unit)
         }
 
         override suspend fun deleteAccount(id: Long): Result<Unit> {
+            val target = accounts.firstOrNull { it.id == id } ?: return Result.success(Unit)
+            if (target.isDebt) return Result.failure(IllegalArgumentException("Built-in Debt Account cannot be deleted"))
             accounts.removeAll { it.id == id }
+            return Result.success(Unit)
+        }
+
+        override suspend fun getTransactionsForAccount(accountId: Long, limit: Int): Result<List<Transaction>> {
+            return Result.success(
+                items.filter { it.accountId == accountId || it.targetAccountId == accountId }.take(limit)
+            )
+        }
+
+        override suspend fun getDebtBorrowings(): Result<List<DebtBorrowing>> {
+            val mapped = debtBorrowings.map { b ->
+                val reps = debtRepayments.filter { it.borrowingId == b.id }
+                    .sortedWith(compareByDescending<DebtRepayment> { it.repaymentDate }.thenByDescending { it.id })
+                val repaid = reps.fold(BigDecimal.ZERO) { acc, r -> acc.add(r.amount) }.setScale(2)
+                val remaining = b.amount.subtract(repaid).max(BigDecimal.ZERO).setScale(2)
+                b.copy(
+                    repaidAmount = repaid,
+                    remainingAmount = remaining,
+                    isSettled = remaining.compareTo(BigDecimal.ZERO) <= 0,
+                    repayments = reps
+                )
+            }
+            return Result.success(mapped)
+        }
+
+        override suspend fun addDebtBorrowing(
+            sourceName: String,
+            amount: BigDecimal,
+            borrowDate: LocalDate,
+            dueDate: LocalDate?,
+            note: String?,
+            direction: DebtDirection,
+            accountId: Long?
+        ): Result<DebtBorrowing> {
+            var lendTxId: Long? = null
+            var lendAcc: Account? = null
+            val debtAcc = accounts.first { it.isDebt }
+            if (direction == DebtDirection.LENT) {
+                val acc = accounts.first { it.id == accountId && !it.isDebt && it.isActive }
+                lendAcc = acc
+                val tx = Transaction(
+                    id = nextId++,
+                    type = TransactionType.DEBT_LENDING,
+                    amount = amount.setScale(2),
+                    tagOrSource = "Lent · ${sourceName.trim()}",
+                    note = note?.trim()?.takeIf { it.isNotEmpty() },
+                    accountId = acc.id,
+                    accountSerialNumber = acc.serialNumber,
+                    accountName = acc.name,
+                    accountShortName = acc.shortName,
+                    targetAccountId = debtAcc.id,
+                    targetAccountSerialNumber = debtAcc.serialNumber,
+                    targetAccountName = debtAcc.name,
+                    targetAccountShortName = debtAcc.shortName,
+                    createdAt = borrowDate.atTime(12, 0).toInstant(ZoneOffset.UTC)
+                )
+                items.add(0, tx)
+                lendTxId = tx.id
+            }
+            val b = DebtBorrowing(
+                id = nextBorrowingId++,
+                direction = direction,
+                sourceName = sourceName.trim(),
+                amount = amount.setScale(2),
+                borrowDate = borrowDate,
+                dueDate = dueDate,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                accountId = lendAcc?.id,
+                accountSerialNumber = lendAcc?.serialNumber,
+                accountName = lendAcc?.name,
+                accountShortName = lendAcc?.shortName,
+                lendingTransactionId = lendTxId
+            )
+            debtBorrowings.add(0, b)
+            return Result.success(b)
+        }
+
+        override suspend fun recordDebtRepayment(
+            borrowingId: Long,
+            accountId: Long,
+            amount: BigDecimal,
+            repaymentDate: LocalDate,
+            note: String?
+        ): Result<DebtRepayment> {
+            val bIdx = debtBorrowings.indexOfFirst { it.id == borrowingId }
+            val b = debtBorrowings[bIdx]
+            val acc = accounts.first { it.id == accountId && !it.isDebt && it.isActive }
+            val debtAcc = accounts.first { it.isDebt }
+            val txType = if (b.direction == DebtDirection.LENT) {
+                TransactionType.DEBT_COLLECTION
+            } else {
+                TransactionType.DEBT_REPAYMENT
+            }
+            val tx = Transaction(
+                id = nextId++,
+                type = txType,
+                amount = amount.setScale(2),
+                tagOrSource = if (b.direction == DebtDirection.LENT) "Collected · ${b.sourceName}" else "Debt · ${b.sourceName}",
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                accountId = acc.id,
+                accountSerialNumber = acc.serialNumber,
+                accountName = acc.name,
+                accountShortName = acc.shortName,
+                targetAccountId = debtAcc.id,
+                targetAccountSerialNumber = debtAcc.serialNumber,
+                targetAccountName = debtAcc.name,
+                targetAccountShortName = debtAcc.shortName,
+                createdAt = repaymentDate.atTime(12, 0).toInstant(ZoneOffset.UTC)
+            )
+            items.add(0, tx)
+            val rep = DebtRepayment(
+                id = nextRepaymentId++,
+                borrowingId = b.id,
+                sourceName = b.sourceName,
+                accountId = acc.id,
+                accountSerialNumber = acc.serialNumber,
+                accountName = acc.name,
+                accountShortName = acc.shortName,
+                amount = amount.setScale(2),
+                repaymentDate = repaymentDate,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                transactionId = tx.id
+            )
+            debtRepayments.add(0, rep)
+            return Result.success(rep)
+        }
+
+        override suspend fun deleteDebtBorrowing(borrowingId: Long): Result<Unit> {
+            val linkedTxIds = debtRepayments.filter { it.borrowingId == borrowingId }.mapNotNull { it.transactionId }.toSet()
+            items.removeAll { it.id in linkedTxIds }
+            debtRepayments.removeAll { it.borrowingId == borrowingId }
+            debtBorrowings.removeAll { it.id == borrowingId }
             return Result.success(Unit)
         }
 
@@ -832,12 +1242,14 @@ class MainViewModelTest {
             val reminders = mutableListOf<RecurringTransaction>()
             for (idx in recurringRules.indices) {
                 var rule = recurringRules[idx]
+                if (!rule.isActive) continue
                 val (dueDates, nextFuture) = RecurringScheduleEvaluator.collectDueDates(
                     rule.nextDueDate,
                     rule.interval,
                     rule.intervalCount,
                     today
                 )
+                val acc = accounts.firstOrNull { it.id == rule.accountId } ?: accounts.first()
                 for (d in dueDates) {
                     val instant = d.atTime(9, 0).atZone(zoneId).toInstant()
                     val tx = Transaction(
@@ -846,6 +1258,10 @@ class MainViewModelTest {
                         amount = rule.amount,
                         tagOrSource = rule.title,
                         note = "Recurring · ${rule.patternLabel}",
+                        accountId = acc.id,
+                        accountSerialNumber = acc.serialNumber,
+                        accountName = acc.name,
+                        accountShortName = acc.shortName,
                         createdAt = instant
                     )
                     items.add(0, tx)
@@ -875,9 +1291,12 @@ class MainViewModelTest {
             categories.clear()
             budgets.clear()
             recurringRules.clear()
+            debtRepayments.clear()
+            debtBorrowings.clear()
             notifiedByMonth.clear()
             accounts.clear()
             accounts.add(Account(id = 1L, serialNumber = 1, name = "Main", shortName = "MN", isDefault = true))
+            accounts.add(Account(id = debtAccountId, serialNumber = 0, name = "Debt Account", shortName = "DEBT", isDefault = false, isActive = true, isDebt = true))
             settings = UserSettings()
             return Result.success(Unit)
         }
