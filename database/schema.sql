@@ -1,4 +1,4 @@
--- Expense Tracker Local SQLite Schema (expense_tracker.db, v3)
+-- Expense Tracker Local SQLite Schema (expense_tracker.db, v8)
 -- Created automatically on first launch by ExpenseDatabaseHelper.kt
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -7,15 +7,20 @@ CREATE TABLE IF NOT EXISTS accounts (
     name TEXT NOT NULL COLLATE NOCASE UNIQUE,
     short_name TEXT NOT NULL,
     is_default INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    is_debt INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
 
-INSERT OR IGNORE INTO accounts (id, serial_number, name, short_name, is_default, created_at)
-VALUES (1, 1, 'Main', 'MN', 1, 0);
+INSERT OR IGNORE INTO accounts (id, serial_number, name, short_name, is_default, is_active, is_debt, created_at)
+VALUES (1, 1, 'Main', 'MN', 1, 1, 0, 0);
+
+INSERT OR IGNORE INTO accounts (serial_number, name, short_name, is_default, is_active, is_debt, created_at)
+VALUES (0, 'Debt Account', 'DEBT', 0, 1, 1, 0);
 
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER')),
+    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION')),
     amount TEXT NOT NULL,
     tag_or_source TEXT NULL,
     note TEXT NULL,
@@ -84,5 +89,31 @@ CREATE TABLE IF NOT EXISTS recurring_transactions (
     last_reminded_date TEXT NULL,
     account_id INTEGER NOT NULL DEFAULT 1,
     is_active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS debt_borrowings (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction TEXT NOT NULL DEFAULT 'BORROWED' CHECK(direction IN ('BORROWED', 'LENT')),
+    source_name TEXT NOT NULL,
+    amount TEXT NOT NULL,
+    borrow_date TEXT NOT NULL,
+    due_date TEXT NULL,
+    note TEXT NULL,
+    account_id INTEGER NULL,
+    lending_transaction_id INTEGER NULL,
+    is_settled INTEGER NOT NULL DEFAULT 0,
+    settled_at INTEGER NULL,
+    created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS debt_repayments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    borrowing_id INTEGER NOT NULL,
+    account_id INTEGER NOT NULL,
+    amount TEXT NOT NULL,
+    repayment_date TEXT NOT NULL,
+    note TEXT NULL,
+    transaction_id INTEGER NULL,
     created_at INTEGER NOT NULL
 );

@@ -1,8 +1,10 @@
 package com.expensetracker.app.data
 
+import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import com.expensetracker.core.validation.InputValidator
 
 /**
  * Local SQLite database helper writing directly to `expense_tracker.db` on device storage.
@@ -22,6 +24,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         createCategoriesTable(db)
         createBudgetsTables(db)
         createRecurringTransactionsTable(db)
+        createDebtTables(db)
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS $TABLE_USER_SETTINGS (
@@ -52,6 +55,8 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 $COL_NAME TEXT NOT NULL COLLATE NOCASE UNIQUE,
                 $COL_SHORT_NAME TEXT NOT NULL,
                 $COL_IS_DEFAULT INTEGER NOT NULL DEFAULT 0,
+                $COL_IS_ACTIVE INTEGER NOT NULL DEFAULT 1,
+                $COL_IS_DEBT INTEGER NOT NULL DEFAULT 0,
                 $COL_CREATED_AT INTEGER NOT NULL
             )
             """.trimIndent()
@@ -59,10 +64,33 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.execSQL(
             """
             INSERT OR IGNORE INTO $TABLE_ACCOUNTS (
-                $COL_ID, $COL_SERIAL_NUMBER, $COL_NAME, $COL_SHORT_NAME, $COL_IS_DEFAULT, $COL_CREATED_AT
-            ) VALUES (1, 1, 'Main', 'MN', 1, 0)
+                $COL_ID, $COL_SERIAL_NUMBER, $COL_NAME, $COL_SHORT_NAME, $COL_IS_DEFAULT, $COL_IS_ACTIVE, $COL_IS_DEBT, $COL_CREATED_AT
+            ) VALUES (1, 1, 'Main', 'MN', 1, 1, 0, 0)
             """.trimIndent()
         )
+        ensureBuiltInDebtAccount(db)
+    }
+
+    private fun ensureBuiltInDebtAccount(db: SQLiteDatabase) {
+        val hasDebt = db.rawQuery(
+            "SELECT COUNT(*) FROM $TABLE_ACCOUNTS WHERE $COL_IS_DEBT = 1",
+            null
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) > 0 else false }
+        if (!hasDebt) {
+            val debtNameExists = db.rawQuery(
+                "SELECT COUNT(*) FROM $TABLE_ACCOUNTS WHERE LOWER($COL_NAME) = 'debt account'",
+                null
+            ).use { c -> if (c.moveToFirst()) c.getInt(0) > 0 else false }
+            val resolvedName = if (debtNameExists) "Built-in Debt Account" else "Debt Account"
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO $TABLE_ACCOUNTS (
+                    $COL_SERIAL_NUMBER, $COL_NAME, $COL_SHORT_NAME, $COL_IS_DEFAULT, $COL_IS_ACTIVE, $COL_IS_DEBT, $COL_CREATED_AT
+                ) VALUES (0, ?, 'DEBT', 0, 1, 1, 0)
+                """.trimIndent(),
+                arrayOf(resolvedName)
+            )
+        }
     }
 
     private fun createTransactionsTable(db: SQLiteDatabase, tableName: String = TABLE_TRANSACTIONS) {
@@ -70,7 +98,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
             """
             CREATE TABLE IF NOT EXISTS $tableName (
                 $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
-                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME', 'TRANSFER')),
+                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION')),
                 $COL_AMOUNT TEXT NOT NULL,
                 $COL_TAG_OR_SOURCE TEXT NULL,
                 $COL_NOTE TEXT NULL,
@@ -170,7 +198,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 columnName = COL_ACCOUNT_ID,
                 columnDefinition = "INTEGER NOT NULL DEFAULT 1"
             )
-            // Recreate transactions table to expand CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER'))
+            // Recreate transactions table to expand CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT'))
             // and add account_id / target_account_id cleanly.
             val migrationTable = "${TABLE_TRANSACTIONS}_v6"
             db.execSQL("DROP TABLE IF EXISTS $migrationTable")
@@ -187,6 +215,64 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
             db.execSQL("DROP TABLE $TABLE_TRANSACTIONS")
             db.execSQL("ALTER TABLE $migrationTable RENAME TO $TABLE_TRANSACTIONS")
             createTransactionIndexes(db)
+        }
+        if (oldVersion < 7) {
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_ACCOUNTS,
+                columnName = COL_IS_ACTIVE,
+                columnDefinition = "INTEGER NOT NULL DEFAULT 1"
+            )
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_ACCOUNTS,
+                columnName = COL_IS_DEBT,
+                columnDefinition = "INTEGER NOT NULL DEFAULT 0"
+            )
+            ensureBuiltInDebtAccount(db)
+            createDebtTables(db)
+
+            if (oldVersion in 6 until 8) {
+                // v8 handles the full transactions table CHECK expansion below
+            }
+        }
+        if (oldVersion < 8) {
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_DEBT_BORROWINGS,
+                columnName = COL_DIRECTION,
+                columnDefinition = "TEXT NOT NULL DEFAULT 'BORROWED'"
+            )
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_DEBT_BORROWINGS,
+                columnName = COL_ACCOUNT_ID,
+                columnDefinition = "INTEGER NULL"
+            )
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_DEBT_BORROWINGS,
+                columnName = COL_LENDING_TRANSACTION_ID,
+                columnDefinition = "INTEGER NULL"
+            )
+
+            val migrationTable = "${TABLE_TRANSACTIONS}_v8"
+            db.execSQL("DROP TABLE IF EXISTS $migrationTable")
+            createTransactionsTable(db, migrationTable)
+            db.execSQL(
+                """
+                INSERT INTO $migrationTable (
+                    $COL_ID, $COL_TYPE, $COL_AMOUNT, $COL_TAG_OR_SOURCE, $COL_NOTE, $COL_ACCOUNT_ID, $COL_TARGET_ACCOUNT_ID, $COL_CREATED_AT
+                )
+                SELECT $COL_ID, $COL_TYPE, $COL_AMOUNT, $COL_TAG_OR_SOURCE, $COL_NOTE, $COL_ACCOUNT_ID, $COL_TARGET_ACCOUNT_ID, $COL_CREATED_AT
+                FROM $TABLE_TRANSACTIONS
+                """.trimIndent()
+            )
+            db.execSQL("DROP TABLE $TABLE_TRANSACTIONS")
+            db.execSQL("ALTER TABLE $migrationTable RENAME TO $TABLE_TRANSACTIONS")
+            createTransactionIndexes(db)
+
+            normalizeStoredCategoriesAndTags(db)
         }
     }
 
@@ -290,15 +376,127 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
     }
 
+    private fun normalizeStoredCategoriesAndTags(db: SQLiteDatabase) {
+        data class RawCat(val id: Long, val name: String, val type: String, val createdAt: Long)
+        val cats = mutableListOf<RawCat>()
+        db.rawQuery(
+            "SELECT $COL_ID, $COL_CATEGORY_NAME, $COL_TYPE, $COL_CREATED_AT FROM $TABLE_CATEGORIES",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                cats.add(RawCat(cursor.getLong(0), cursor.getString(1), cursor.getString(2), cursor.getLong(3)))
+            }
+        }
+        val seenCats = HashSet<String>()
+        for (c in cats) {
+            val norm = InputValidator.normalizeCategoryName(c.name)
+            val key = "${c.type}:$norm"
+            if (norm.isEmpty() || !seenCats.add(key)) {
+                db.delete(TABLE_CATEGORIES, "$COL_ID = ?", arrayOf(c.id.toString()))
+            } else if (norm != c.name) {
+                val values = ContentValues().apply { put(COL_CATEGORY_NAME, norm) }
+                db.update(TABLE_CATEGORIES, values, "$COL_ID = ?", arrayOf(c.id.toString()))
+            }
+        }
+
+        data class RawTag(val id: Long, val name: String)
+        val tags = mutableListOf<RawTag>()
+        db.rawQuery("SELECT $COL_ID, $COL_TAG_NAME FROM $TABLE_TAGS", null).use { cursor ->
+            while (cursor.moveToNext()) {
+                tags.add(RawTag(cursor.getLong(0), cursor.getString(1)))
+            }
+        }
+        val seenTags = HashSet<String>()
+        for (t in tags) {
+            val norm = InputValidator.normalizeCategoryName(t.name)
+            if (norm.isEmpty() || !seenTags.add(norm)) {
+                db.delete(TABLE_TAGS, "$COL_ID = ?", arrayOf(t.id.toString()))
+            } else if (norm != t.name) {
+                val values = ContentValues().apply { put(COL_TAG_NAME, norm) }
+                db.update(TABLE_TAGS, values, "$COL_ID = ?", arrayOf(t.id.toString()))
+            }
+        }
+
+        // Normalize EXPENSE / INCOME transaction tags cleanly
+        val txToNorm = mutableListOf<Pair<Long, String>>()
+        db.rawQuery(
+            "SELECT $COL_ID, $COL_TAG_OR_SOURCE FROM $TABLE_TRANSACTIONS WHERE $COL_TYPE IN ('EXPENSE', 'INCOME') AND $COL_TAG_OR_SOURCE IS NOT NULL",
+            null
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                txToNorm.add(cursor.getLong(0) to cursor.getString(1))
+            }
+        }
+        for ((txId, rawTag) in txToNorm) {
+            val norm = InputValidator.normalizeCategoryName(rawTag)
+            if (norm != rawTag) {
+                val values = ContentValues().apply {
+                    if (norm.isEmpty()) putNull(COL_TAG_OR_SOURCE) else put(COL_TAG_OR_SOURCE, norm)
+                }
+                db.update(TABLE_TRANSACTIONS, values, "$COL_ID = ?", arrayOf(txId.toString()))
+            }
+        }
+    }
+
+    private fun createDebtTables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_DEBT_BORROWINGS (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_DIRECTION TEXT NOT NULL DEFAULT 'BORROWED' CHECK($COL_DIRECTION IN ('BORROWED', 'LENT')),
+                $COL_SOURCE_NAME TEXT NOT NULL,
+                $COL_AMOUNT TEXT NOT NULL,
+                $COL_BORROW_DATE TEXT NOT NULL,
+                $COL_DUE_DATE TEXT NULL,
+                $COL_NOTE TEXT NULL,
+                $COL_ACCOUNT_ID INTEGER NULL,
+                $COL_LENDING_TRANSACTION_ID INTEGER NULL,
+                $COL_IS_SETTLED INTEGER NOT NULL DEFAULT 0,
+                $COL_SETTLED_AT INTEGER NULL,
+                $COL_CREATED_AT INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_DEBT_REPAYMENTS (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_BORROWING_ID INTEGER NOT NULL,
+                $COL_ACCOUNT_ID INTEGER NOT NULL,
+                $COL_AMOUNT TEXT NOT NULL,
+                $COL_REPAYMENT_DATE TEXT NOT NULL,
+                $COL_NOTE TEXT NULL,
+                $COL_TRANSACTION_ID INTEGER NULL,
+                $COL_CREATED_AT INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+    }
+
     companion object {
         const val DATABASE_NAME = "expense_tracker.db"
-        const val DATABASE_VERSION = 6
+        const val DATABASE_VERSION = 8
 
         const val TABLE_ACCOUNTS = "accounts"
         const val COL_SERIAL_NUMBER = "serial_number"
         const val COL_NAME = "name"
         const val COL_SHORT_NAME = "short_name"
         const val COL_IS_DEFAULT = "is_default"
+        const val COL_IS_DEBT = "is_debt"
+
+        const val TABLE_DEBT_BORROWINGS = "debt_borrowings"
+        const val COL_DIRECTION = "direction"
+        const val COL_SOURCE_NAME = "source_name"
+        const val COL_BORROW_DATE = "borrow_date"
+        const val COL_DUE_DATE = "due_date"
+        const val COL_LENDING_TRANSACTION_ID = "lending_transaction_id"
+        const val COL_IS_SETTLED = "is_settled"
+        const val COL_SETTLED_AT = "settled_at"
+
+        const val TABLE_DEBT_REPAYMENTS = "debt_repayments"
+        const val COL_BORROWING_ID = "borrowing_id"
+        const val COL_REPAYMENT_DATE = "repayment_date"
+        const val COL_TRANSACTION_ID = "transaction_id"
 
         const val TABLE_TRANSACTIONS = "transactions"
         const val COL_ID = "id"
