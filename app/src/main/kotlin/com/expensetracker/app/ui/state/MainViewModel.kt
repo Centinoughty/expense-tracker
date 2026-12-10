@@ -8,8 +8,10 @@ import com.expensetracker.core.analytics.AnalyticsCalculator
 import com.expensetracker.core.analytics.BudgetAlertEvaluator
 import com.expensetracker.core.analytics.PeriodRangeCalculator
 import com.expensetracker.core.data.ExpenseRepository
+import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.BudgetAlert
 import com.expensetracker.core.model.DateFilterPreset
+import com.expensetracker.core.model.DebtDirection
 import com.expensetracker.core.model.LocalDatabaseInfo
 import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.RecurringTransaction
@@ -86,12 +88,14 @@ class MainViewModel(
     }
 
     fun selectQuickAccount(accountId: Long) {
-        _uiState.update { it.copy(selectedQuickAccountId = accountId) }
+        if (_uiState.value.activeRegularAccounts.any { it.id == accountId }) {
+            _uiState.update { it.copy(selectedQuickAccountId = accountId) }
+        }
     }
 
     fun cycleQuickAccount(step: Int) {
         val state = _uiState.value
-        val list = state.accounts
+        val list = state.activeRegularAccounts
         if (list.size <= 1) return
         val currentIdx = list.indexOfFirst { it.id == state.activeAccount.id }.let {
             if (it < 0) 0 else it
@@ -108,6 +112,7 @@ class MainViewModel(
                 budgetError = null,
                 recurringError = null,
                 accountError = null,
+                debtError = null,
                 profileError = null
             )
         }
@@ -115,8 +120,30 @@ class MainViewModel(
             ProfileSubPage.BUDGETS -> refreshBudgetsAndProgress()
             ProfileSubPage.RECURRING -> refreshRecurringTransactions()
             ProfileSubPage.ACCOUNTS -> refreshAccounts()
+            ProfileSubPage.DEBT -> {
+                refreshDebtBorrowings()
+                refreshAccounts()
+            }
             else -> Unit
         }
+    }
+
+    fun openDebtManagement() {
+        _uiState.update {
+            it.copy(
+                showDetailsView = true,
+                selectedDetailsTab = DetailsTab.PROFILE,
+                profileSubPage = ProfileSubPage.DEBT,
+                categoryError = null,
+                budgetError = null,
+                recurringError = null,
+                accountError = null,
+                debtError = null,
+                profileError = null
+            )
+        }
+        refreshDebtBorrowings()
+        refreshAccounts()
     }
 
     fun selectDetailsTab(tab: DetailsTab) {
@@ -150,7 +177,8 @@ class MainViewModel(
     }
 
     fun onExpenseTagChanged(value: String) {
-        _uiState.update { it.copy(expenseTagInput = value, expenseError = null) }
+        val formatted = InputValidator.formatCategoryLiveInput(value)
+        _uiState.update { it.copy(expenseTagInput = formatted, expenseError = null) }
     }
 
     fun submitExpense() {
@@ -216,7 +244,8 @@ class MainViewModel(
     }
 
     fun onIncomeSourceChanged(value: String) {
-        _uiState.update { it.copy(incomeSourceInput = value, incomeError = null) }
+        val formatted = InputValidator.formatCategoryLiveInput(value)
+        _uiState.update { it.copy(incomeSourceInput = formatted, incomeError = null) }
     }
 
     fun clearIncomeForm() {
@@ -388,7 +417,8 @@ class MainViewModel(
                 typeFilter = state.transactionFilter.type,
                 searchQuery = state.transactionSearchQuery,
                 startInclusive = startBound,
-                endExclusive = endBound
+                endExclusive = endBound,
+                typesFilter = state.transactionFilter.types
             ).onSuccess { resultPage ->
                 _uiState.update {
                     it.copy(
@@ -424,7 +454,8 @@ class MainViewModel(
                 typeFilter = state.transactionFilter.type,
                 searchQuery = state.transactionSearchQuery,
                 startInclusive = startBound,
-                endExclusive = endBound
+                endExclusive = endBound,
+                typesFilter = state.transactionFilter.types
             ).onSuccess { resultPage ->
                 _uiState.update { current ->
                     val existingIds = current.transactions.asSequence().map { it.id }.toHashSet()
@@ -448,6 +479,7 @@ class MainViewModel(
             repository.deleteTransaction(transaction.id).fold(
                 onSuccess = {
                     refreshAccounts()
+                    refreshDebtBorrowings()
                     loadFirstTransactionsPage()
                     loadPeriodAnalytics()
                     refreshBudgetsAndProgress()
@@ -703,6 +735,64 @@ class MainViewModel(
         _uiState.update { it.copy(currencyDraft = value, profileError = null) }
     }
 
+    fun updateCurrencySymbol(symbol: String) {
+        val cleanCurrency = symbol.trim().ifBlank { "₹" }
+        val updatedSettings = _uiState.value.userSettings.copy(currencySymbol = cleanCurrency)
+        configStore.saveCachedUserSettings(updatedSettings)
+        _uiState.update {
+            it.copy(
+                userSettings = updatedSettings,
+                currencyDraft = cleanCurrency,
+                profileError = null
+            )
+        }
+        viewModelScope.launch {
+            repository.saveUserSettings(updatedSettings).onSuccess { saved ->
+                configStore.saveCachedUserSettings(saved)
+                _uiState.update {
+                    it.copy(userSettings = saved, currencyDraft = saved.currencySymbol)
+                }
+            }
+            _messages.tryEmit("Currency updated to $cleanCurrency")
+        }
+    }
+
+    fun saveUserName(rawName: String) {
+        val trimmedName = rawName.trim()
+        if (trimmedName.length > 100) {
+            _uiState.update { it.copy(profileError = "Name must be 100 characters or fewer") }
+            return
+        }
+        val updatedSettings = _uiState.value.userSettings.copy(userName = trimmedName)
+        configStore.saveCachedUserSettings(updatedSettings)
+        _uiState.update {
+            it.copy(
+                userSettings = updatedSettings,
+                nameDraft = trimmedName,
+                profileError = null
+            )
+        }
+        viewModelScope.launch {
+            repository.saveUserSettings(updatedSettings).fold(
+                onSuccess = { saved ->
+                    configStore.saveCachedUserSettings(saved)
+                    _uiState.update {
+                        it.copy(
+                            userSettings = saved,
+                            nameDraft = saved.userName
+                        )
+                    }
+                    _messages.tryEmit("Name updated")
+                },
+                onFailure = { error ->
+                    _uiState.update {
+                        it.copy(profileError = error.message ?: "Failed to save name")
+                    }
+                }
+            )
+        }
+    }
+
     fun onProfileImageUpdated(imagePath: String, feedbackMessage: String? = null) {
         val current = _uiState.value
         val updatedSettings = current.userSettings.copy(profileImagePath = imagePath.trim())
@@ -872,13 +962,18 @@ class MainViewModel(
     fun moveAccount(accountId: Long, delta: Int) {
         val current = _uiState.value.accounts
         val idx = current.indexOfFirst { it.id == accountId }
-        if (idx < 0) return
-        val targetIdx = idx + delta
+        if (idx < 0 || delta == 0) return
+        val step = if (delta > 0) 1 else -1
+        var targetIdx = idx + step
+        while (targetIdx in current.indices && current[targetIdx].isActive != current[idx].isActive) {
+            targetIdx += step
+        }
         if (targetIdx !in current.indices) return
 
         val reordered = current.toMutableList()
-        val moved = reordered.removeAt(idx)
-        reordered.add(targetIdx, moved)
+        val temp = reordered[idx]
+        reordered[idx] = reordered[targetIdx]
+        reordered[targetIdx] = temp
         val orderedIds = reordered.map { it.id }
 
         viewModelScope.launch {
@@ -916,10 +1011,263 @@ class MainViewModel(
         }
     }
 
+    fun setAccountActive(accountId: Long, isActive: Boolean) {
+        viewModelScope.launch {
+            repository.setAccountActive(accountId, isActive).fold(
+                onSuccess = { updated ->
+                    _uiState.update { current ->
+                        val nextSelectedId = if (!isActive && current.selectedQuickAccountId == accountId) {
+                            null
+                        } else {
+                            current.selectedQuickAccountId
+                        }
+                        val nextDetailsTarget = if (current.accountDetailsTarget?.id == accountId) {
+                            updated
+                        } else {
+                            current.accountDetailsTarget
+                        }
+                        current.copy(
+                            accountError = null,
+                            selectedQuickAccountId = nextSelectedId,
+                            accountDetailsTarget = nextDetailsTarget
+                        )
+                    }
+                    refreshAccounts()
+                    refreshRecurringTransactions()
+                    _messages.tryEmit(
+                        if (isActive) "${updated.name} reactivated" else "${updated.name} deactivated"
+                    )
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Failed to update account status")
+                    }
+                }
+            )
+        }
+    }
+
+    fun loadAccountDetails(account: Account) {
+        _uiState.update {
+            it.copy(
+                accountDetailsTarget = account,
+                accountDetailsTransactions = emptyList(),
+                isLoadingAccountDetails = true
+            )
+        }
+        viewModelScope.launch {
+            repository.getTransactionsForAccount(account.id).fold(
+                onSuccess = { txs ->
+                    _uiState.update {
+                        it.copy(
+                            accountDetailsTransactions = txs,
+                            isLoadingAccountDetails = false
+                        )
+                    }
+                },
+                onFailure = {
+                    _uiState.update { it.copy(isLoadingAccountDetails = false) }
+                }
+            )
+        }
+    }
+
+    fun clearAccountDetails() {
+        _uiState.update {
+            it.copy(
+                accountDetailsTarget = null,
+                accountDetailsTransactions = emptyList(),
+                isLoadingAccountDetails = false
+            )
+        }
+    }
+
     private fun refreshAccounts() {
         viewModelScope.launch {
-            val list = repository.getAccounts().getOrNull() ?: return@launch
-            _uiState.update { it.copy(accounts = list) }
+            val allAccounts = repository.getAccounts().getOrNull() ?: return@launch
+            applyAccountsToState(allAccounts)
+        }
+    }
+
+    private fun applyAccountsToState(allAccounts: List<Account>) {
+        val regularAccounts = allAccounts.filter { !it.isDebt }
+        val builtInDebt = allAccounts.firstOrNull { it.isDebt }
+        _uiState.update { state ->
+            val validQuickId = state.selectedQuickAccountId?.takeIf { qid ->
+                regularAccounts.any { it.id == qid && it.isActive }
+            }
+            state.copy(
+                accounts = regularAccounts,
+                debtAccount = builtInDebt ?: state.debtAccount,
+                selectedQuickAccountId = validQuickId
+            )
+        }
+    }
+
+    // --- Debt Account Management (Borrowings & Repayments) ---
+
+    fun clearDebtError() {
+        _uiState.update { it.copy(debtError = null) }
+    }
+
+    fun addDebtBorrowing(
+        rawSourceName: String,
+        rawAmount: String,
+        borrowDate: LocalDate,
+        dueDate: LocalDate?,
+        rawNote: String?,
+        direction: DebtDirection = DebtDirection.BORROWED,
+        accountId: Long? = null,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        val state = _uiState.value
+        if (state.isSubmittingDebt) return
+
+        val sourceValidation = InputValidator.validateDebtSource(rawSourceName)
+        if (sourceValidation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(debtError = sourceValidation.errorMessage) }
+            return
+        }
+        val amountValidation = InputValidator.validateAmount(rawAmount)
+        if (amountValidation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(debtError = amountValidation.errorMessage) }
+            return
+        }
+        val noteValidation = InputValidator.normalizeOptionalNote(rawNote)
+        if (noteValidation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(debtError = noteValidation.errorMessage) }
+            return
+        }
+
+        val source = (sourceValidation as ValidationResult.Valid).value
+        val amount = (amountValidation as ValidationResult.Valid).value
+        val note = (noteValidation as ValidationResult.Valid).value
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingDebt = true, debtError = null) }
+            repository.addDebtBorrowing(
+                sourceName = source,
+                amount = amount,
+                borrowDate = borrowDate,
+                dueDate = dueDate,
+                note = note,
+                direction = direction,
+                accountId = accountId
+            ).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(isSubmittingDebt = false, debtError = null) }
+                    refreshDebtBorrowings()
+                    refreshAccounts()
+                    if (direction == DebtDirection.LENT) {
+                        loadFirstTransactionsPage()
+                        loadPeriodAnalytics()
+                    }
+                    _messages.tryEmit(
+                        if (direction == DebtDirection.LENT) {
+                            "Lent to $source recorded"
+                        } else {
+                            "Borrowing from $source recorded"
+                        }
+                    )
+                    onSuccess?.invoke()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingDebt = false,
+                            debtError = err.message ?: "Failed to record debt entry"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun recordDebtRepayment(
+        borrowingId: Long,
+        accountId: Long,
+        rawAmount: String,
+        repaymentDate: LocalDate,
+        rawNote: String?,
+        onSuccess: (() -> Unit)? = null
+    ) {
+        val state = _uiState.value
+        if (state.isSubmittingDebt) return
+
+        val amountValidation = InputValidator.validateAmount(rawAmount)
+        if (amountValidation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(debtError = amountValidation.errorMessage) }
+            return
+        }
+        val noteValidation = InputValidator.normalizeOptionalNote(rawNote)
+        if (noteValidation is ValidationResult.Invalid) {
+            _uiState.update { it.copy(debtError = noteValidation.errorMessage) }
+            return
+        }
+        val amount = (amountValidation as ValidationResult.Valid).value
+        val note = (noteValidation as ValidationResult.Valid).value
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmittingDebt = true, debtError = null) }
+            repository.recordDebtRepayment(
+                borrowingId = borrowingId,
+                accountId = accountId,
+                amount = amount,
+                repaymentDate = repaymentDate,
+                note = note
+            ).fold(
+                onSuccess = { rep ->
+                    _uiState.update { it.copy(isSubmittingDebt = false, debtError = null) }
+                    refreshDebtBorrowings()
+                    refreshAccounts()
+                    loadFirstTransactionsPage()
+                    loadPeriodAnalytics()
+                    val isLent = state.debtBorrowings.firstOrNull { it.id == borrowingId }?.direction == DebtDirection.LENT
+                    _messages.tryEmit(
+                        if (isLent) {
+                            "Received from ${rep.sourceName} into ${rep.accountName}"
+                        } else {
+                            "Repaid ${rep.sourceName} from ${rep.accountName}"
+                        }
+                    )
+                    onSuccess?.invoke()
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmittingDebt = false,
+                            debtError = err.message ?: "Failed to record repayment"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteDebtBorrowing(borrowingId: Long) {
+        viewModelScope.launch {
+            repository.deleteDebtBorrowing(borrowingId).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(debtError = null) }
+                    refreshDebtBorrowings()
+                    refreshAccounts()
+                    loadFirstTransactionsPage()
+                    loadPeriodAnalytics()
+                    _messages.tryEmit("Borrowing deleted")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(debtError = err.message ?: "Failed to delete borrowing")
+                    }
+                }
+            )
+        }
+    }
+
+    private fun refreshDebtBorrowings() {
+        viewModelScope.launch {
+            val borrowings = repository.getDebtBorrowings().getOrNull() ?: return@launch
+            _uiState.update { it.copy(debtBorrowings = borrowings) }
         }
     }
 
@@ -1135,6 +1483,9 @@ class MainViewModel(
             }
             processRecurringInternal(LocalDate.now())
             val allAccounts = repository.getAccounts().getOrElse { emptyList() }
+            val regularAccounts = allAccounts.filter { !it.isDebt }
+            val builtInDebt = allAccounts.firstOrNull { it.isDebt }
+            val debtBorrowings = repository.getDebtBorrowings().getOrElse { emptyList() }
             val allCategories = repository.getCategories().getOrElse { emptyList() }
             val loadedSettings = repository.getUserSettings().getOrNull()?.let { dbSettings ->
                 val merged = if (dbSettings.userName.isBlank() &&
@@ -1155,7 +1506,9 @@ class MainViewModel(
             _uiState.update {
                 it.copy(
                     databaseInfo = dbInfo,
-                    accounts = allAccounts,
+                    accounts = regularAccounts,
+                    debtAccount = builtInDebt ?: it.debtAccount,
+                    debtBorrowings = debtBorrowings,
                     expenseCategories = allCategories.filter { c -> c.type == TransactionType.EXPENSE },
                     incomeCategories = allCategories.filter { c -> c.type == TransactionType.INCOME },
                     userSettings = loadedSettings,

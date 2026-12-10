@@ -8,13 +8,27 @@ import com.expensetracker.core.model.Budget
 import com.expensetracker.core.model.BudgetProgress
 import com.expensetracker.core.model.Category
 import com.expensetracker.core.model.DateFilterPreset
+import com.expensetracker.core.model.DebtBorrowing
+import com.expensetracker.core.model.DebtDirection
+import com.expensetracker.core.model.DebtRepayment
 import com.expensetracker.core.model.LocalDatabaseInfo
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.model.UserSettings
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.LocalDate
+
+data class DebtSourceGroup(
+    val sourceName: String,
+    val entries: List<DebtBorrowing>,
+    val borrowedRemaining: BigDecimal,
+    val lentRemaining: BigDecimal,
+    val borrowedCount: Int,
+    val lentCount: Int
+)
 
 enum class DetailsTab(val title: String, val navLabel: String) {
     MONEY("Money", "Money"),
@@ -22,11 +36,24 @@ enum class DetailsTab(val title: String, val navLabel: String) {
     PROFILE("Profile", "Profile")
 }
 
-enum class TransactionFilter(val label: String, val type: TransactionType?) {
-    ALL("All", null),
+enum class TransactionFilter(
+    val label: String,
+    val type: TransactionType?,
+    val types: Set<TransactionType>? = type?.let { setOf(it) }
+) {
+    ALL("All", null, null),
     EXPENSE("Expenses", TransactionType.EXPENSE),
     INCOME("Income", TransactionType.INCOME),
-    TRANSFER("Transfers", TransactionType.TRANSFER)
+    TRANSFER("Transfers", TransactionType.TRANSFER),
+    DEBT_REPAYMENT(
+        "Debt",
+        TransactionType.DEBT_REPAYMENT,
+        setOf(
+            TransactionType.DEBT_REPAYMENT,
+            TransactionType.DEBT_LENDING,
+            TransactionType.DEBT_COLLECTION
+        )
+    )
 }
 
 enum class AnalyticsViewMode(val label: String) {
@@ -38,6 +65,7 @@ enum class AnalyticsViewMode(val label: String) {
 enum class ProfileSubPage(val title: String) {
     MENU("Profile"),
     ACCOUNTS("Manage Accounts"),
+    DEBT("Debt Management"),
     RECURRING("Recurring"),
     CATEGORIES("Categories"),
     BUDGETS("Budgets"),
@@ -92,9 +120,26 @@ data class MainUiState(
 
     // Wallets / Accounts
     val accounts: List<Account> = emptyList(),
+    val debtAccount: Account = Account(
+        id = 0L,
+        serialNumber = 0,
+        name = "Debt Account",
+        shortName = "DEBT",
+        isDefault = false,
+        isActive = true,
+        isDebt = true
+    ),
     val selectedQuickAccountId: Long? = null,
     val accountError: String? = null,
     val moneyError: String? = null,
+    val accountDetailsTarget: Account? = null,
+    val accountDetailsTransactions: List<Transaction> = emptyList(),
+    val isLoadingAccountDetails: Boolean = false,
+
+    // Built-in Debt Account borrowings & repayments
+    val debtBorrowings: List<DebtBorrowing> = emptyList(),
+    val debtError: String? = null,
+    val isSubmittingDebt: Boolean = false,
 
     // Recurring transactions
     val recurringTransactions: List<RecurringTransaction> = emptyList(),
@@ -122,11 +167,60 @@ data class MainUiState(
     val showDetailsView: Boolean = false,
     val selectedDetailsTab: DetailsTab = DetailsTab.MONEY
 ) {
+    val activeRegularAccounts: List<Account>
+        get() = accounts.filter { it.isActive && !it.isDebt }
+
+    val inactiveRegularAccounts: List<Account>
+        get() = accounts.filter { !it.isActive && !it.isDebt }
+
     val activeAccount: Account
-        get() = selectedQuickAccountId?.let { id -> accounts.firstOrNull { it.id == id } }
-            ?: accounts.firstOrNull { it.isDefault }
-            ?: accounts.firstOrNull()
+        get() = selectedQuickAccountId?.let { id ->
+            activeRegularAccounts.firstOrNull { it.id == id }
+        }
+            ?: activeRegularAccounts.firstOrNull { it.isDefault }
+            ?: activeRegularAccounts.firstOrNull()
+            ?: accounts.firstOrNull { !it.isDebt }
             ?: Account(id = 1L, serialNumber = 1, name = "Main", shortName = "MN", isDefault = true)
+
+    val allDebtRepayments: List<DebtRepayment>
+        get() = debtBorrowings
+            .flatMap { it.repayments }
+            .sortedWith(compareByDescending<DebtRepayment> { it.repaymentDate }.thenByDescending { it.id })
+
+    val totalBorrowedOutstanding: BigDecimal
+        get() = debtBorrowings
+            .filter { !it.isSettled && it.direction == DebtDirection.BORROWED }
+            .fold(BigDecimal.ZERO) { acc, item -> acc.add(item.remainingAmount) }
+            .setScale(2, RoundingMode.HALF_UP)
+
+    val totalLentOutstanding: BigDecimal
+        get() = debtBorrowings
+            .filter { !it.isSettled && it.direction == DebtDirection.LENT }
+            .fold(BigDecimal.ZERO) { acc, item -> acc.add(item.remainingAmount) }
+            .setScale(2, RoundingMode.HALF_UP)
+
+    val debtSourceSuggestions: List<String>
+        get() = debtBorrowings.map { it.sourceName }.distinctBy { it.lowercase() }
+
+    fun groupedDebtEntries(entries: List<DebtBorrowing>): List<DebtSourceGroup> {
+        val grouped = LinkedHashMap<String, MutableList<DebtBorrowing>>()
+        for (entry in entries) {
+            val key = entry.sourceName.trim().lowercase()
+            grouped.getOrPut(key) { mutableListOf() }.add(entry)
+        }
+        return grouped.values.map { list ->
+            val borrowed = list.filter { it.direction == DebtDirection.BORROWED }
+            val lent = list.filter { it.direction == DebtDirection.LENT }
+            DebtSourceGroup(
+                sourceName = list.first().sourceName,
+                entries = list,
+                borrowedRemaining = borrowed.fold(BigDecimal.ZERO) { acc, b -> acc.add(b.remainingAmount) },
+                lentRemaining = lent.fold(BigDecimal.ZERO) { acc, l -> acc.add(l.remainingAmount) },
+                borrowedCount = borrowed.size,
+                lentCount = lent.size
+            )
+        }
+    }
 
     val tagSuggestions: List<String>
         get() = AnalyticsCalculator.filterTagSuggestions(

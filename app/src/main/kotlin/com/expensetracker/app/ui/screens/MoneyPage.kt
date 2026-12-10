@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
@@ -113,6 +114,7 @@ fun MoneyPage(
     // Wallet transfer callbacks
     onTransferBetweenWallets: (Long, Long, String, String?, () -> Unit) -> Unit,
     onClearMoneyError: () -> Unit,
+    onOpenDebtManagement: () -> Unit,
     onShowMessage: (String) -> Unit,
     // History callbacks
     onFilterSelected: (TransactionFilter) -> Unit,
@@ -124,7 +126,13 @@ fun MoneyPage(
     modifier: Modifier = Modifier
 ) {
     val currency = state.userSettings.currencySymbol
-    val accounts = state.accounts.ifEmpty { listOf(state.activeAccount) }
+    val accounts = state.activeRegularAccounts.ifEmpty { listOf(state.activeAccount) }
+    var showAllWallets by remember { mutableStateOf(false) }
+    val visibleAccounts = if (showAllWallets || accounts.size <= 3) {
+        accounts
+    } else {
+        accounts.take(3)
+    }
     var selectedWalletForIncome by remember { mutableStateOf<Account?>(null) }
     var showTransferDialog by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Transaction?>(null) }
@@ -190,7 +198,7 @@ fun MoneyPage(
                     }
                 }
 
-                accounts.forEach { account ->
+                visibleAccounts.forEach { account ->
                     WalletProfileCard(
                         account = account,
                         currencySymbol = currency,
@@ -199,6 +207,72 @@ fun MoneyPage(
                             selectedWalletForIncome = account
                         }
                     )
+                }
+
+                if (accounts.size > 3) {
+                    TextButton(
+                        onClick = { showAllWallets = !showAllWallets },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                    ) {
+                        Text(
+                            text = if (showAllWallets) "Show Less" else "See All (${accounts.size})",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AccentBlueText
+                        )
+                    }
+                }
+
+                // Debt Account link card -> dedicated Debt Management section
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(onClick = onOpenDebtManagement),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Debt Management",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = AccentBlueText
+                            )
+                            Text(
+                                text = "Record borrowings, lendings & repayments",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = formatCurrency(state.debtAccount.balance, currency),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = TextWhite
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                contentDescription = "Open Debt Management",
+                                tint = AccentBlueText
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -489,6 +563,9 @@ fun MoneyPage(
     pendingDelete?.let { tx ->
         val label = when (tx.type) {
             TransactionType.TRANSFER -> "Transfer (${tx.tagOrSource.orEmpty()})"
+            TransactionType.DEBT_REPAYMENT,
+            TransactionType.DEBT_LENDING,
+            TransactionType.DEBT_COLLECTION -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Debt Entry"
             else -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
         }
         AlertDialog(
@@ -703,16 +780,23 @@ private fun AddMoneyToWalletDialog(
                         selection = sourceSelection
                     ),
                     onValueChange = { newValue ->
-                        sourceSelection = newValue.selection
+                        val formatted = com.expensetracker.core.validation.InputValidator
+                            .formatCategoryLiveInput(newValue.text)
+                        val cursor = if (formatted != newValue.text) {
+                            formatted.length
+                        } else {
+                            newValue.selection.start.coerceIn(0, formatted.length)
+                        }
+                        sourceSelection = TextRange(cursor)
                         onSourceChanged(newValue.text)
                     },
                     modifier = Modifier.fillMaxWidth(),
                     label = { Text("Category (optional)", style = MaterialTheme.typography.bodyMedium) },
-                    placeholder = { Text("Salary, Top-up", style = MaterialTheme.typography.bodyLarge) },
+                    placeholder = { Text("salary, top-up", style = MaterialTheme.typography.bodyLarge) },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Words,
+                        capitalization = KeyboardCapitalization.None,
                         imeAction = ImeAction.Done
                     ),
                     keyboardActions = KeyboardActions(
@@ -978,8 +1062,10 @@ private fun TransactionTableRow(
     currencySymbol: String,
     onDeleteClick: () -> Unit
 ) {
-    val isIncome = transaction.type == TransactionType.INCOME
     val isTransfer = transaction.type == TransactionType.TRANSFER
+    val isDebtFlow = transaction.type == TransactionType.DEBT_REPAYMENT ||
+        transaction.type == TransactionType.DEBT_LENDING ||
+        transaction.type == TransactionType.DEBT_COLLECTION
 
     val serialLabel = if (isTransfer) {
         "${transaction.accountSerialNumber}→${transaction.targetAccountSerialNumber ?: "?"}"
@@ -987,14 +1073,22 @@ private fun TransactionTableRow(
         transaction.accountSerialNumber.toString()
     }
 
-    val primaryLabel = if (isTransfer) {
-        val route = "${transaction.accountShortName} → ${transaction.targetAccountShortName ?: "?"}"
-        "Transfer · $route"
-    } else {
-        transaction.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
+    val primaryLabel = when (transaction.type) {
+        TransactionType.TRANSFER -> {
+            val route = "${transaction.accountShortName} → ${transaction.targetAccountShortName ?: "?"}"
+            "Transfer · $route"
+        }
+        TransactionType.DEBT_REPAYMENT,
+        TransactionType.DEBT_LENDING,
+        TransactionType.DEBT_COLLECTION -> {
+            transaction.tagOrSource?.takeIf { it.isNotBlank() } ?: "Debt"
+        }
+        else -> {
+            transaction.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
+        }
     }
 
-    val subtitleDate = if (isTransfer && !transaction.note.isNullOrBlank()) {
+    val subtitleDate = if ((isTransfer || isDebtFlow) && !transaction.note.isNullOrBlank()) {
         "${formatExpandedDate(transaction.createdAt)} · ${transaction.note}"
     } else {
         formatExpandedDate(transaction.createdAt)
@@ -1004,12 +1098,19 @@ private fun TransactionTableRow(
         TransactionType.INCOME -> "+${formatCurrency(transaction.amount, currencySymbol)}"
         TransactionType.EXPENSE -> formatCurrency(transaction.amount, currencySymbol)
         TransactionType.TRANSFER -> "⇄ ${formatCurrency(transaction.amount, currencySymbol)}"
+        TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING ->
+            "-${formatCurrency(transaction.amount, currencySymbol)}"
+        TransactionType.DEBT_COLLECTION ->
+            "+${formatCurrency(transaction.amount, currencySymbol)}"
     }
 
     val amountColor = when (transaction.type) {
         TransactionType.INCOME -> IncomeGreen
         TransactionType.EXPENSE -> TextWhite
-        TransactionType.TRANSFER -> AccentBlueText
+        TransactionType.TRANSFER,
+        TransactionType.DEBT_REPAYMENT,
+        TransactionType.DEBT_LENDING,
+        TransactionType.DEBT_COLLECTION -> AccentBlueText
     }
 
     Row(

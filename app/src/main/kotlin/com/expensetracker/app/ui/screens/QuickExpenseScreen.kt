@@ -92,7 +92,7 @@ fun QuickExpenseScreen(
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
-    val accounts = state.accounts.ifEmpty { listOf(state.activeAccount) }
+    val accounts = state.activeRegularAccounts.ifEmpty { listOf(state.activeAccount) }
 
     var amountSelection by remember { mutableStateOf(TextRange.Zero) }
     var tagSelection by remember { mutableStateOf(TextRange.Zero) }
@@ -302,7 +302,14 @@ fun QuickExpenseScreen(
                         selection = tagSelection
                     ),
                     onValueChange = { newValue ->
-                        tagSelection = newValue.selection
+                        val formatted = com.expensetracker.core.validation.InputValidator
+                            .formatCategoryLiveInput(newValue.text)
+                        val cursor = if (formatted != newValue.text) {
+                            formatted.length
+                        } else {
+                            newValue.selection.start.coerceIn(0, formatted.length)
+                        }
+                        tagSelection = TextRange(cursor)
                         onTagChanged(newValue.text)
                     },
                     modifier = Modifier
@@ -312,7 +319,7 @@ fun QuickExpenseScreen(
                     singleLine = true,
                     cursorBrush = SolidColor(AccentBlue),
                     keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Words,
+                        capitalization = KeyboardCapitalization.None,
                         imeAction = ImeAction.Done
                     ),
                     keyboardActions = KeyboardActions(

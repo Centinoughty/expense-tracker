@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
@@ -45,7 +46,9 @@ import com.expensetracker.app.ui.theme.BlackCanvas
 import com.expensetracker.app.ui.theme.BorderSubtle
 import com.expensetracker.app.ui.theme.TextMuted
 import com.expensetracker.app.ui.theme.TextWhite
+import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.DateFilterPreset
+import com.expensetracker.core.model.DebtDirection
 import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
@@ -74,6 +77,7 @@ fun DetailsHubScreen(
     onSubmitIncomeToAccount: (Long, () -> Unit) -> Unit,
     onTransferBetweenWallets: (Long, Long, String, String?, () -> Unit) -> Unit,
     onClearMoneyError: () -> Unit,
+    onOpenDebtManagement: () -> Unit,
     onShowMessage: (String) -> Unit,
     // Analytics callbacks
     onSelectAnalyticsPeriod: (StatsPeriod) -> Unit,
@@ -82,17 +86,22 @@ fun DetailsHubScreen(
     onOpenBudgetManagement: () -> Unit,
     // Profile & management callbacks
     onOpenProfileSubPage: (ProfileSubPage) -> Unit,
-    onNameChanged: (String) -> Unit,
-    onPhoneChanged: (String) -> Unit,
+    onSaveUserName: (String) -> Unit,
     onCurrencyChanged: (String) -> Unit,
     onPickProfileImage: () -> Unit,
     onRemoveProfileImage: () -> Unit,
-    onSaveProfile: () -> Unit,
     onAddAccount: (String, String) -> Unit,
     onEditAccount: (Long, String, String) -> Unit,
     onSetDefaultAccount: (Long) -> Unit,
+    onSetAccountActive: (Long, Boolean) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
     onDeleteAccount: (Long) -> Unit,
+    onViewAccountDetails: (Account) -> Unit,
+    onDismissAccountDetails: () -> Unit,
+    onAddDebtBorrowing: (String, String, LocalDate, LocalDate?, String?, DebtDirection, Long?, () -> Unit) -> Unit,
+    onRecordDebtRepayment: (Long, Long, String, LocalDate, String?, () -> Unit) -> Unit,
+    onDeleteDebtBorrowing: (Long) -> Unit,
+    onClearDebtError: () -> Unit,
     onAddRecurring: (String, TransactionType, String, RecurrenceInterval, Int, LocalDate, Long) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
     onSelectCategoryTab: (TransactionType) -> Unit,
@@ -112,10 +121,11 @@ fun DetailsHubScreen(
     val isInProfileSubPage = state.selectedDetailsTab == DetailsTab.PROFILE &&
         state.profileSubPage != ProfileSubPage.MENU
     val topBarTitle = if (isInProfileSubPage) {
-        "${DetailsTab.PROFILE.title} · ${state.profileSubPage.title}"
+        state.profileSubPage.title
     } else {
         state.selectedDetailsTab.title
     }
+    val profileMenuScrollState = rememberScrollState()
 
     Scaffold(
         modifier = modifier
@@ -212,6 +222,7 @@ fun DetailsHubScreen(
                     onSubmitIncomeToAccount = onSubmitIncomeToAccount,
                     onTransferBetweenWallets = onTransferBetweenWallets,
                     onClearMoneyError = onClearMoneyError,
+                    onOpenDebtManagement = onOpenDebtManagement,
                     onShowMessage = onShowMessage,
                     onFilterSelected = onTransactionFilterSelected,
                     onSearchQueryChanged = onTransactionSearchQueryChanged,
@@ -231,21 +242,27 @@ fun DetailsHubScreen(
 
                 DetailsTab.PROFILE -> ProfilePage(
                     state = state,
+                    menuScrollState = profileMenuScrollState,
                     hasNotificationPermission = hasNotificationPermission,
                     isBiometricAvailable = isBiometricAvailable,
                     onRequestNotificationPermission = onRequestNotificationPermission,
                     onOpenSubPage = onOpenProfileSubPage,
-                    onNameChanged = onNameChanged,
-                    onPhoneChanged = onPhoneChanged,
+                    onSaveUserName = onSaveUserName,
                     onCurrencyChanged = onCurrencyChanged,
                     onPickProfileImage = onPickProfileImage,
                     onRemoveProfileImage = onRemoveProfileImage,
-                    onSaveProfile = onSaveProfile,
                     onAddAccount = onAddAccount,
                     onEditAccount = onEditAccount,
                     onSetDefaultAccount = onSetDefaultAccount,
+                    onSetAccountActive = onSetAccountActive,
                     onMoveAccount = onMoveAccount,
                     onDeleteAccount = onDeleteAccount,
+                    onViewAccountDetails = onViewAccountDetails,
+                    onDismissAccountDetails = onDismissAccountDetails,
+                    onAddDebtBorrowing = onAddDebtBorrowing,
+                    onRecordDebtRepayment = onRecordDebtRepayment,
+                    onDeleteDebtBorrowing = onDeleteDebtBorrowing,
+                    onClearDebtError = onClearDebtError,
                     onAddRecurring = onAddRecurring,
                     onDeleteRecurring = onDeleteRecurring,
                     onSelectCategoryTab = onSelectCategoryTab,

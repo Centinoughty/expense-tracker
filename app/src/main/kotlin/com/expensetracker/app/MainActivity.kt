@@ -315,6 +315,7 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         },
                         onTransferBetweenWallets = viewModel::transferBetweenWallets,
                         onClearMoneyError = viewModel::clearMoneyError,
+                        onOpenDebtManagement = viewModel::openDebtManagement,
                         onShowMessage = viewModel::notifyMessage,
                         onSelectAnalyticsPeriod = viewModel::selectAnalyticsPeriod,
                         onStepAnalyticsPeriod = viewModel::stepAnalyticsPeriod,
@@ -329,9 +330,8 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                             }
                             viewModel.openProfileSubPage(subPage)
                         },
-                        onNameChanged = viewModel::onNameDraftChanged,
-                        onPhoneChanged = viewModel::onPhoneDraftChanged,
-                        onCurrencyChanged = viewModel::onCurrencyDraftChanged,
+                        onSaveUserName = viewModel::saveUserName,
+                        onCurrencyChanged = viewModel::updateCurrencySymbol,
                         onPickProfileImage = {
                             profilePhotoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -341,12 +341,18 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                             ProfileImageStorage.deleteProfileImage(state.profileImageDraft)
                             viewModel.onProfileImageUpdated("", "Profile photo removed")
                         },
-                        onSaveProfile = viewModel::saveUserProfile,
                         onAddAccount = viewModel::addAccount,
                         onEditAccount = viewModel::updateAccount,
                         onSetDefaultAccount = viewModel::setDefaultAccount,
+                        onSetAccountActive = viewModel::setAccountActive,
                         onMoveAccount = viewModel::moveAccount,
                         onDeleteAccount = viewModel::deleteAccount,
+                        onViewAccountDetails = viewModel::loadAccountDetails,
+                        onDismissAccountDetails = viewModel::clearAccountDetails,
+                        onAddDebtBorrowing = viewModel::addDebtBorrowing,
+                        onRecordDebtRepayment = viewModel::recordDebtRepayment,
+                        onDeleteDebtBorrowing = viewModel::deleteDebtBorrowing,
+                        onClearDebtError = viewModel::clearDebtError,
                         onAddRecurring = { title, type, rawAmount, interval, count, startDate, accountId ->
                             requestNotificationPermissionIfNeeded()
                             viewModel.addRecurringTransaction(

@@ -165,6 +165,13 @@ fun AnalyticsPage(
                         color = AccentBlueText
                     )
                 }
+                if (analytics.debtRepaymentCount > 0) {
+                    Text(
+                        text = "Debt Repayments: ${formatCurrency(analytics.totalDebtRepayments, currency)} (${analytics.debtRepaymentCount}) · not counted as expenses",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+                }
             }
         }
 

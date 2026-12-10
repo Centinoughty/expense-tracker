@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,13 +36,18 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.PauseCircleOutline
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayCircleOutline
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,9 +94,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.expensetracker.app.BuildConfig
 import com.expensetracker.app.ui.components.formatCurrency
+import com.expensetracker.app.ui.components.formatExpandedDate
 import com.expensetracker.app.ui.components.formatExpandedLocalDate
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.state.MainViewModel
@@ -108,10 +116,13 @@ import com.expensetracker.app.ui.theme.TextWhite
 import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.BudgetProgress
 import com.expensetracker.core.model.Category
+import com.expensetracker.core.model.DebtDirection
 import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.TransactionType
+import com.expensetracker.core.validation.InputValidator
 import java.io.File
+import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -121,22 +132,29 @@ private val CURRENCY_OPTIONS = listOf("₹", "$", "€", "£", "¥")
 @Composable
 fun ProfilePage(
     state: MainUiState,
+    menuScrollState: ScrollState,
     hasNotificationPermission: Boolean,
     isBiometricAvailable: Boolean,
     onRequestNotificationPermission: () -> Unit,
     onOpenSubPage: (ProfileSubPage) -> Unit,
-    onNameChanged: (String) -> Unit,
-    onPhoneChanged: (String) -> Unit,
+    onSaveUserName: (String) -> Unit,
     onCurrencyChanged: (String) -> Unit,
     onPickProfileImage: () -> Unit,
     onRemoveProfileImage: () -> Unit,
-    onSaveProfile: () -> Unit,
     // Accounts management callbacks
     onAddAccount: (String, String) -> Unit,
     onEditAccount: (Long, String, String) -> Unit,
     onSetDefaultAccount: (Long) -> Unit,
+    onSetAccountActive: (Long, Boolean) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
     onDeleteAccount: (Long) -> Unit,
+    onViewAccountDetails: (Account) -> Unit,
+    onDismissAccountDetails: () -> Unit,
+    // Debt management callbacks
+    onAddDebtBorrowing: (String, String, LocalDate, LocalDate?, String?, DebtDirection, Long?, () -> Unit) -> Unit,
+    onRecordDebtRepayment: (Long, Long, String, LocalDate, String?, () -> Unit) -> Unit,
+    onDeleteDebtBorrowing: (Long) -> Unit,
+    onClearDebtError: () -> Unit,
     // Recurring callbacks
     onAddRecurring: (String, TransactionType, String, RecurrenceInterval, Int, LocalDate, Long) -> Unit,
     onDeleteRecurring: (Long) -> Unit,
@@ -161,13 +179,11 @@ fun ProfilePage(
     when (state.profileSubPage) {
         ProfileSubPage.MENU -> ProfileMainScreen(
             state = state,
+            scrollState = menuScrollState,
             onOpenSubPage = onOpenSubPage,
-            onNameChanged = onNameChanged,
-            onPhoneChanged = onPhoneChanged,
-            onCurrencyChanged = onCurrencyChanged,
+            onSaveUserName = onSaveUserName,
             onPickProfileImage = onPickProfileImage,
             onRemoveProfileImage = onRemoveProfileImage,
-            onSaveProfile = onSaveProfile,
             modifier = modifier
         )
 
@@ -176,8 +192,21 @@ fun ProfilePage(
             onAddAccount = onAddAccount,
             onEditAccount = onEditAccount,
             onSetDefaultAccount = onSetDefaultAccount,
+            onSetAccountActive = onSetAccountActive,
             onMoveAccount = onMoveAccount,
             onDeleteAccount = onDeleteAccount,
+            onViewAccountDetails = onViewAccountDetails,
+            onDismissAccountDetails = onDismissAccountDetails,
+            onOpenDebtManagement = { onOpenSubPage(ProfileSubPage.DEBT) },
+            modifier = modifier
+        )
+
+        ProfileSubPage.DEBT -> DebtManagementScreen(
+            state = state,
+            onAddDebtEntry = onAddDebtBorrowing,
+            onRecordRepayment = onRecordDebtRepayment,
+            onDeleteBorrowing = onDeleteDebtBorrowing,
+            onClearDebtError = onClearDebtError,
             modifier = modifier
         )
 
@@ -211,6 +240,7 @@ fun ProfilePage(
         ProfileSubPage.SECURITY -> SecurityScreen(
             state = state,
             isBiometricAvailable = isBiometricAvailable,
+            onCurrencyChanged = onCurrencyChanged,
             onVerifyCurrentPin = onVerifyCurrentPin,
             onSetSecurityPin = onSetSecurityPin,
             onRemoveSecurityPin = onRemoveSecurityPin,
@@ -230,22 +260,24 @@ fun ProfilePage(
 @Composable
 private fun ProfileMainScreen(
     state: MainUiState,
+    scrollState: ScrollState,
     onOpenSubPage: (ProfileSubPage) -> Unit,
-    onNameChanged: (String) -> Unit,
-    onPhoneChanged: (String) -> Unit,
-    onCurrencyChanged: (String) -> Unit,
+    onSaveUserName: (String) -> Unit,
     onPickProfileImage: () -> Unit,
     onRemoveProfileImage: () -> Unit,
-    onSaveProfile: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val focusManager = LocalFocusManager.current
     val avatarBitmap: ImageBitmap? = remember(state.profileImageDraft) {
         loadAvatarBitmap(state.profileImageDraft)
     }
 
+    var showEditNameDialog by remember { mutableStateOf(false) }
+    var nameDialogInput by remember { mutableStateOf(state.userSettings.userName) }
+    var showPhotoOptionsDialog by remember { mutableStateOf(false) }
+
     val linkEntries = listOf(
         Triple("Manage Accounts", Icons.Rounded.AccountBalance, ProfileSubPage.ACCOUNTS),
+        Triple("Debt Management", Icons.Rounded.Payments, ProfileSubPage.DEBT),
         Triple("Recurring Transactions", Icons.Rounded.Repeat, ProfileSubPage.RECURRING),
         Triple("Category Management", Icons.Rounded.Category, ProfileSubPage.CATEGORIES),
         Triple("Budget Management", Icons.Rounded.AccountBalanceWallet, ProfileSubPage.BUDGETS),
@@ -256,209 +288,88 @@ private fun ProfileMainScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Directly show profile photo, name, phone number, and currency selector on Profile page
-        Card(
+        // Profile Header: circular icon on the left, name + pen edit icon on the right
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-            border = BorderStroke(1.dp, BorderSubtle),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Column(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .size(72.dp)
+                    .clickable { showPhotoOptionsDialog = true },
+                contentAlignment = Alignment.Center
             ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(88.dp)
-                            .clip(CircleShape)
-                            .background(DarkSurfaceElevated)
-                            .border(1.dp, BorderSubtle, CircleShape)
-                            .clickable(onClick = onPickProfileImage),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (avatarBitmap != null) {
-                            Image(
-                                bitmap = avatarBitmap,
-                                contentDescription = "Profile image",
-                                modifier = Modifier.fillMaxSize(),
-                                contentScale = ContentScale.Crop
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Rounded.Person,
-                                contentDescription = "Upload profile image",
-                                modifier = Modifier.size(36.dp),
-                                tint = TextMuted
-                            )
-                        }
-                    }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TextButton(
-                            onClick = onPickProfileImage,
-                            modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                        ) {
-                            Text(
-                                text = if (avatarBitmap != null) "Change Photo" else "Upload Photo",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = AccentBlueText
-                            )
-                        }
-                        if (avatarBitmap != null) {
-                            TextButton(
-                                onClick = onRemoveProfileImage,
-                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                            ) {
-                                Text(
-                                    text = "Remove",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = TextMuted
-                                )
-                            }
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = state.nameDraft,
-                    onValueChange = onNameChanged,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Name", style = MaterialTheme.typography.bodyMedium) },
-                    placeholder = { Text("Your name", style = MaterialTheme.typography.bodyLarge) },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        capitalization = KeyboardCapitalization.Words,
-                        imeAction = ImeAction.Next
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentBlue,
-                        focusedLabelColor = AccentBlueText,
-                        unfocusedBorderColor = BorderSubtle
-                    )
-                )
-
-                OutlinedTextField(
-                    value = state.phoneDraft,
-                    onValueChange = onPhoneChanged,
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("Phone Number", style = MaterialTheme.typography.bodyMedium) },
-                    placeholder = { Text("Phone number", style = MaterialTheme.typography.bodyLarge) },
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Phone,
-                        imeAction = ImeAction.Done
-                    ),
-                    keyboardActions = KeyboardActions(
-                        onDone = {
-                            focusManager.clearFocus()
-                            onSaveProfile()
-                        }
-                    ),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AccentBlue,
-                        focusedLabelColor = AccentBlueText,
-                        unfocusedBorderColor = BorderSubtle
-                    )
-                )
-
-                Text(
-                    text = "Currency",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = TextMuted
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CURRENCY_OPTIONS.forEach { symbol ->
-                        val selected = state.currencyDraft == symbol
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onCurrencyChanged(symbol) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) AccentBlueSoft else Color.Transparent,
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (selected) AccentBlue else BorderSubtle
-                            )
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = symbol,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center
-                                    ),
-                                    color = if (selected) TextWhite else TextMuted
-                                )
-                            }
-                        }
-                    }
-                }
-
-                AnimatedVisibility(visible = state.profileError != null) {
-                    Text(
-                        text = state.profileError.orEmpty(),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AccentBlueText
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        focusManager.clearFocus()
-                        onSaveProfile()
-                    },
-                    enabled = !state.isSavingProfile,
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AccentBlue,
-                        contentColor = Color.White
-                    )
+                        .size(72.dp)
+                        .clip(CircleShape)
+                        .background(DarkSurfaceElevated)
+                        .border(1.dp, BorderSubtle, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (state.isSavingProfile) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(20.dp),
-                            color = Color.White,
-                            strokeWidth = 2.dp
+                    if (avatarBitmap != null) {
+                        Image(
+                            bitmap = avatarBitmap,
+                            contentDescription = "Profile image",
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop
                         )
                     } else {
-                        Text("Save Profile", style = MaterialTheme.typography.labelLarge)
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = "Profile photo",
+                            modifier = Modifier.size(34.dp),
+                            tint = TextMuted
+                        )
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(AccentBlue)
+                        .border(1.dp, BlackCanvas, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Edit,
+                        contentDescription = "Edit profile photo",
+                        tint = Color.White,
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.userSettings.userName.ifBlank { "Set your name" },
+                    style = MaterialTheme.typography.titleLarge,
+                    color = if (state.userSettings.userName.isBlank()) TextMuted else TextWhite,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            IconButton(
+                onClick = {
+                    nameDialogInput = state.userSettings.userName
+                    showEditNameDialog = true
+                },
+                modifier = Modifier.size(44.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Edit,
+                    contentDescription = "Edit name",
+                    tint = AccentBlueText
+                )
             }
         }
 
@@ -480,6 +391,125 @@ private fun ProfileMainScreen(
             style = MaterialTheme.typography.bodyMedium,
             color = TextMuted,
             modifier = Modifier.align(Alignment.CenterHorizontally)
+        )
+    }
+
+    if (showEditNameDialog) {
+        val focusManager = LocalFocusManager.current
+        AlertDialog(
+            onDismissRequest = { showEditNameDialog = false },
+            containerColor = DarkCardSurface,
+            title = {
+                Text("Edit Name", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+            },
+            text = {
+                OutlinedTextField(
+                    value = nameDialogInput,
+                    onValueChange = { nameDialogInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Name", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("Your name", style = MaterialTheme.typography.bodyLarge) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onDone = {
+                            focusManager.clearFocus()
+                            onSaveUserName(nameDialogInput)
+                            showEditNameDialog = false
+                        }
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = BorderSubtle
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        focusManager.clearFocus()
+                        onSaveUserName(nameDialogInput)
+                        showEditNameDialog = false
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
+                ) {
+                    Text("Save", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showEditNameDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+                }
+            }
+        )
+    }
+
+    if (showPhotoOptionsDialog) {
+        AlertDialog(
+            onDismissRequest = { showPhotoOptionsDialog = false },
+            containerColor = DarkCardSurface,
+            title = {
+                Text("Profile Photo", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+            },
+            text = {
+                Text(
+                    text = if (avatarBitmap != null) {
+                        "Choose a new photo or remove your current profile picture."
+                    } else {
+                        "Choose a profile picture from your device."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPhotoOptionsDialog = false
+                        onPickProfileImage()
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
+                ) {
+                    Text(
+                        text = if (avatarBitmap != null) "Change Photo" else "Choose Photo",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White
+                    )
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (avatarBitmap != null) {
+                        TextButton(
+                            onClick = {
+                                showPhotoOptionsDialog = false
+                                onRemoveProfileImage()
+                            },
+                            modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                        ) {
+                            Text("Remove", style = MaterialTheme.typography.labelLarge, color = AccentBlueText)
+                        }
+                    }
+                    TextButton(
+                        onClick = { showPhotoOptionsDialog = false },
+                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                    ) {
+                        Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+                    }
+                }
+            }
         )
     }
 }
@@ -530,13 +560,19 @@ private fun ManageAccountsScreen(
     onAddAccount: (String, String) -> Unit,
     onEditAccount: (Long, String, String) -> Unit,
     onSetDefaultAccount: (Long) -> Unit,
+    onSetAccountActive: (Long, Boolean) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
     onDeleteAccount: (Long) -> Unit,
+    onViewAccountDetails: (Account) -> Unit,
+    onDismissAccountDetails: () -> Unit,
+    onOpenDebtManagement: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val focusManager = LocalFocusManager.current
     val currency = state.userSettings.currencySymbol
-    val accounts = state.accounts.ifEmpty { listOf(state.activeAccount) }
+    val activeRegularAccounts = state.activeRegularAccounts
+    val inactiveRegularAccounts = state.inactiveRegularAccounts
+    val debtAccount = state.debtAccount
 
     var showAddDialog by remember { mutableStateOf(false) }
     var nameInput by remember { mutableStateOf("") }
@@ -544,6 +580,7 @@ private fun ManageAccountsScreen(
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var editNameDraft by remember { mutableStateOf("") }
     var editShortDraft by remember { mutableStateOf("") }
+    var pendingDeactivateAccount by remember { mutableStateOf<Account?>(null) }
 
     Column(
         modifier = modifier
@@ -560,12 +597,18 @@ private fun ManageAccountsScreen(
             )
         }
 
-        // Borderless spaced list of accounts
+        // Section 1: Active Accounts (regular wallets + permanent built-in Debt Account)
+        Text(
+            text = "Active Accounts",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
+            color = TextWhite
+        )
+
         Column(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            accounts.forEachIndexed { index, account ->
+            activeRegularAccounts.forEachIndexed { index, account ->
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -577,7 +620,9 @@ private fun ManageAccountsScreen(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onViewAccountDetails(account) }
                         ) {
                             Text(
                                 text = "${account.serialNumber}.",
@@ -637,7 +682,7 @@ private fun ManageAccountsScreen(
                         }
                     }
 
-                    // Reorder / Edit / Delete action row
+                    // Reorder / Details / Edit / Deactivate / Delete action row
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -656,13 +701,23 @@ private fun ManageAccountsScreen(
                         }
                         IconButton(
                             onClick = { onMoveAccount(account.id, 1) },
-                            enabled = index < accounts.lastIndex,
+                            enabled = index < activeRegularAccounts.lastIndex,
                             modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.KeyboardArrowDown,
                                 contentDescription = "Move wallet down",
-                                tint = if (index < accounts.lastIndex) TextWhite else TextMuted.copy(alpha = 0.3f)
+                                tint = if (index < activeRegularAccounts.lastIndex) TextWhite else TextMuted.copy(alpha = 0.3f)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onViewAccountDetails(account) },
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.History,
+                                contentDescription = "View account details",
+                                tint = TextMuted
                             )
                         }
                         IconButton(
@@ -680,6 +735,17 @@ private fun ManageAccountsScreen(
                             )
                         }
                         IconButton(
+                            onClick = { pendingDeactivateAccount = account },
+                            enabled = activeRegularAccounts.size > 1,
+                            modifier = Modifier.size(44.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PauseCircleOutline,
+                                contentDescription = "Deactivate account",
+                                tint = if (activeRegularAccounts.size > 1) TextMuted else TextMuted.copy(alpha = 0.3f)
+                            )
+                        }
+                        IconButton(
                             onClick = { onDeleteAccount(account.id) },
                             modifier = Modifier.size(44.dp)
                         ) {
@@ -692,9 +758,63 @@ private fun ManageAccountsScreen(
                     }
                 }
             }
+
+            // Built-in Debt Account (permanently active, cannot be deactivated or deleted)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenDebtManagement),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = "•",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = AccentBlueText
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = debtAccount.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = TextWhite
+                            )
+                            Text(
+                                text = debtAccount.shortName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted
+                            )
+                        }
+                        Text(
+                            text = "Outstanding ${formatCurrency(debtAccount.balance, currency)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = onOpenDebtManagement,
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Text(
+                        text = "Manage",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = AccentBlueText
+                    )
+                }
+            }
         }
 
-        // Button below list opening dialog to add a new account
+        // Button below active accounts opening dialog to add a new account
         Button(
             onClick = {
                 nameInput = ""
@@ -712,6 +832,209 @@ private fun ManageAccountsScreen(
         ) {
             Text("Add New Account", style = MaterialTheme.typography.labelLarge)
         }
+
+        // Section 2: Inactive Accounts
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = "Inactive Accounts",
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
+            color = TextWhite
+        )
+
+        if (inactiveRegularAccounts.isEmpty()) {
+            Text(
+                text = "No deactivated accounts",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextMuted
+            )
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                inactiveRegularAccounts.forEach { account ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onViewAccountDetails(account) },
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = "${account.serialNumber}.",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = TextMuted
+                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = account.name,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = TextWhite.copy(alpha = 0.78f)
+                                        )
+                                        Text(
+                                            text = account.shortName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextMuted
+                                        )
+                                    }
+                                    Text(
+                                        text = "${formatCurrency(account.balance, currency)} · Inactive",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextMuted
+                                    )
+                                }
+                            }
+
+                            TextButton(
+                                onClick = { onSetAccountActive(account.id, true) },
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayCircleOutline,
+                                    contentDescription = null,
+                                    tint = AccentBlueText,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Reactivate",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = AccentBlueText
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = { onViewAccountDetails(account) },
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = null,
+                                    tint = TextMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Details & History",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextMuted
+                                )
+                            }
+                            IconButton(
+                                onClick = { onDeleteAccount(account.id) },
+                                modifier = Modifier.size(44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Delete wallet",
+                                    tint = TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingDeactivateAccount?.let { target ->
+        val hasNonZeroBalance = target.balance.compareTo(BigDecimal.ZERO) != 0
+        AlertDialog(
+            onDismissRequest = { pendingDeactivateAccount = null },
+            containerColor = DarkCardSurface,
+            title = {
+                Text("Deactivate ${target.name}?", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (hasNonZeroBalance) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF78350F).copy(alpha = 0.35f),
+                            border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.6f))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.WarningAmber,
+                                    contentDescription = null,
+                                    tint = Color(0xFFFBBF24),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Non-zero balance warning: this account still has ${formatCurrency(target.balance, currency)}.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextWhite
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = "Deactivating preserves this account's balance and transaction history, removes it from Home, Income, Expense, and Transfer forms, and pauses its recurring transactions until reactivated.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSetAccountActive(target.id, false)
+                        pendingDeactivateAccount = null
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
+                ) {
+                    Text("Deactivate", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingDeactivateAccount = null },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+                }
+            }
+        )
+    }
+
+    state.accountDetailsTarget?.let { detailsAcc ->
+        AccountDetailsHistoryDialog(
+            account = detailsAcc,
+            currency = currency,
+            transactions = state.accountDetailsTransactions,
+            isLoading = state.isLoadingAccountDetails,
+            onDismiss = onDismissAccountDetails,
+            onToggleActive = {
+                onSetAccountActive(detailsAcc.id, !detailsAcc.isActive)
+            }
+        )
     }
 
     if (showAddDialog) {
@@ -858,6 +1181,165 @@ private fun ManageAccountsScreen(
     }
 }
 
+@Composable
+private fun AccountDetailsHistoryDialog(
+    account: Account,
+    currency: String,
+    transactions: List<com.expensetracker.core.model.Transaction>,
+    isLoading: Boolean,
+    onDismiss: () -> Unit,
+    onToggleActive: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkCardSurface,
+        title = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "#${account.serialNumber} ${account.name} (${account.shortName})",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${formatCurrency(account.balance, currency)} · ${if (account.isActive) "Active" else "Inactive"}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (account.isActive) AccentBlueText else TextMuted
+                    )
+                }
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(280.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Account History (${transactions.size})",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+                if (isLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        CircularProgressIndicator(color = AccentBlue)
+                    }
+                } else if (transactions.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No transactions recorded for this account",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        transactions.forEach { tx ->
+                            val txTitle = when (tx.type) {
+                                TransactionType.TRANSFER -> {
+                                    if (tx.accountId == account.id) {
+                                        "Transfer Out -> ${tx.targetAccountShortName ?: "?"}"
+                                    } else {
+                                        "Transfer In <- ${tx.accountShortName}"
+                                    }
+                                }
+                                TransactionType.DEBT_REPAYMENT,
+                                TransactionType.DEBT_LENDING,
+                                TransactionType.DEBT_COLLECTION -> tx.tagOrSource ?: "Debt"
+                                else -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
+                            }
+                            val txAmount = when (tx.type) {
+                                TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
+                                    "+${formatCurrency(tx.amount, currency)}"
+                                TransactionType.EXPENSE -> formatCurrency(tx.amount, currency)
+                                TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING ->
+                                    "-${formatCurrency(tx.amount, currency)}"
+                                TransactionType.TRANSFER -> if (tx.accountId == account.id) {
+                                    "-${formatCurrency(tx.amount, currency)}"
+                                } else {
+                                    "+${formatCurrency(tx.amount, currency)}"
+                                }
+                            }
+                            val amountColor = when {
+                                tx.type == TransactionType.INCOME -> IncomeGreen
+                                tx.type == TransactionType.TRANSFER && tx.accountId != account.id -> IncomeGreen
+                                tx.type == TransactionType.DEBT_REPAYMENT ||
+                                    tx.type == TransactionType.DEBT_LENDING ||
+                                    tx.type == TransactionType.DEBT_COLLECTION -> AccentBlueText
+                                else -> TextWhite
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = txTitle,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextWhite,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = formatExpandedDate(tx.createdAt),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextMuted
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = txAmount,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = amountColor
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+            ) {
+                Text("Close", style = MaterialTheme.typography.labelLarge, color = AccentBlueText)
+            }
+        },
+        dismissButton = if (!account.isActive && !account.isDebt) {
+            {
+                TextButton(
+                    onClick = onToggleActive,
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Text("Reactivate", style = MaterialTheme.typography.labelLarge, color = IncomeGreen)
+                }
+            }
+        } else {
+            null
+        }
+    )
+}
+
 private enum class PinModalMode {
     SET_FIRST,
     SET_CONFIRM,
@@ -868,6 +1350,7 @@ private enum class PinModalMode {
 private fun SecurityScreen(
     state: MainUiState,
     isBiometricAvailable: Boolean,
+    onCurrencyChanged: (String) -> Unit,
     onVerifyCurrentPin: (String) -> Boolean,
     onSetSecurityPin: (String) -> Unit,
     onRemoveSecurityPin: () -> Unit,
@@ -889,6 +1372,65 @@ private fun SecurityScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Currency Selector Card (moved from Profile to Security)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Currency",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CURRENCY_OPTIONS.forEach { symbol ->
+                        val selected = state.userSettings.currencySymbol == symbol
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onCurrencyChanged(symbol) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) AccentBlueSoft else Color.Transparent,
+                            border = BorderStroke(
+                                width = 1.dp,
+                                color = if (selected) AccentBlue else BorderSubtle
+                            )
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = symbol,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.Center
+                                    ),
+                                    color = if (selected) TextWhite else TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // PIN Lock Card
         Card(
             modifier = Modifier.fillMaxWidth(),
@@ -1183,7 +1725,7 @@ private fun RecurringTransactionsScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val currency = state.userSettings.currencySymbol
-    val accounts = state.accounts.ifEmpty { listOf(state.activeAccount) }
+    val accounts = state.activeRegularAccounts.ifEmpty { listOf(state.activeAccount) }
 
     var selectedType by remember { mutableStateOf(TransactionType.EXPENSE) }
     var selectedAccountId by remember(state.activeAccount.id) { mutableLongStateOf(state.activeAccount.id) }
@@ -1627,8 +2169,9 @@ private fun RecurringRuleRow(
                 color = TextWhite
             )
             Spacer(modifier = Modifier.height(2.dp))
+            val statusSuffix = if (!rule.isActive) " · Paused" else ""
             Text(
-                text = "#${rule.accountSerialNumber} ${rule.accountShortName} · ${rule.patternLabel} · Next: ${formatExpandedLocalDate(rule.nextDueDate)}",
+                text = "#${rule.accountSerialNumber} ${rule.accountShortName} · ${rule.patternLabel} · Next: ${formatExpandedLocalDate(rule.nextDueDate)}$statusSuffix",
                 style = MaterialTheme.typography.bodyMedium,
                 color = TextMuted
             )
@@ -1734,7 +2277,7 @@ private fun CategoryManagementScreen(
         ) {
             OutlinedTextField(
                 value = newCategoryInput,
-                onValueChange = { newCategoryInput = it },
+                onValueChange = { newCategoryInput = InputValidator.formatCategoryLiveInput(it) },
                 modifier = Modifier.weight(1f),
                 label = {
                     Text(
@@ -1749,7 +2292,7 @@ private fun CategoryManagementScreen(
                 textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(
-                    capitalization = KeyboardCapitalization.Words,
+                    capitalization = KeyboardCapitalization.None,
                     imeAction = ImeAction.Done
                 ),
                 keyboardActions = KeyboardActions(
@@ -1858,11 +2401,11 @@ private fun CategoryManagementScreen(
             text = {
                 OutlinedTextField(
                     value = editDraft,
-                    onValueChange = { editDraft = it },
+                    onValueChange = { editDraft = InputValidator.formatCategoryLiveInput(it) },
                     singleLine = true,
                     label = { Text("Category Name", style = MaterialTheme.typography.bodyMedium) },
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.None),
                     shape = RoundedCornerShape(12.dp)
                 )
             },
