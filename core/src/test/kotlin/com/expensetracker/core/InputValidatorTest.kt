@@ -34,21 +34,21 @@ class InputValidatorTest {
 
     @Test
     fun `normalizeOptionalTag returns null for blank tag and trims non-blank`() {
-        val blankResult = InputValidator.normalizeOptionalTag("   ")
+        val blankResult = InputValidator.normalizeOptionalTag("  -  ")
         assertTrue(blankResult is ValidationResult.Valid)
         assertNull((blankResult as ValidationResult.Valid).value)
 
-        val validResult = InputValidator.normalizeOptionalTag("  Coffee  ")
+        val validResult = InputValidator.normalizeOptionalTag(" - Fast Food - ")
         assertTrue(validResult is ValidationResult.Valid)
-        assertEquals("Coffee", (validResult as ValidationResult.Valid).value)
+        assertEquals("fast-food", (validResult as ValidationResult.Valid).value)
     }
 
     @Test
     fun `validateIncomeSource requires non-blank source`() {
-        assertTrue(InputValidator.validateIncomeSource("   ") is ValidationResult.Invalid)
-        val valid = InputValidator.validateIncomeSource("  Salary ")
+        assertTrue(InputValidator.validateIncomeSource("  - ") is ValidationResult.Invalid)
+        val valid = InputValidator.validateIncomeSource("  Side Hustle ")
         assertTrue(valid is ValidationResult.Valid)
-        assertEquals("Salary", (valid as ValidationResult.Valid).value)
+        assertEquals("side-hustle", (valid as ValidationResult.Valid).value)
     }
 
     @Test
@@ -57,9 +57,11 @@ class InputValidatorTest {
         assertTrue(InputValidator.validatePhoneNumber("+91 98765-43210") is ValidationResult.Valid)
         assertTrue(InputValidator.validatePhoneNumber("abc123") is ValidationResult.Invalid)
 
-        assertTrue(InputValidator.validateCategoryName("  ") is ValidationResult.Invalid)
-        val cat = InputValidator.validateCategoryName("  Groceries ")
+        assertTrue(InputValidator.validateCategoryName(" - ") is ValidationResult.Invalid)
+        val cat = InputValidator.validateCategoryName(" - Groceries  Shop - ")
         assertTrue(cat is ValidationResult.Valid)
-        assertEquals("Groceries", (cat as ValidationResult.Valid).value)
+        assertEquals("groceries-shop", (cat as ValidationResult.Valid).value)
+        assertEquals("fast-", InputValidator.formatCategoryLiveInput(" Fast "))
+        assertEquals("fast-food", InputValidator.formatCategoryLiveInput(" Fast Food"))
     }
 }

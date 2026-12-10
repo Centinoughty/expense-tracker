@@ -63,8 +63,8 @@ class AnalyticsCalculatorTest {
 
         assertEquals(emptyList<String>(), AnalyticsCalculator.filterTagSuggestions(stored, ""))
         assertEquals(emptyList<String>(), AnalyticsCalculator.filterTagSuggestions(stored, "   "))
-        assertEquals(listOf("Food", "Fast Food"), AnalyticsCalculator.filterTagSuggestions(stored, "fo"))
-        assertEquals(listOf("Fast Food"), AnalyticsCalculator.filterTagSuggestions(stored, "food"))
+        assertEquals(listOf("food", "fast-food"), AnalyticsCalculator.filterTagSuggestions(stored, "fo"))
+        assertEquals(listOf("fast-food"), AnalyticsCalculator.filterTagSuggestions(stored, "Food"))
     }
 
     @Test
@@ -92,5 +92,30 @@ class AnalyticsCalculatorTest {
         assertEquals(BigDecimal("300.00"), summary.totalTransfers)
         assertEquals(1, summary.transferCount)
         assertEquals("MN → SB", summary.topTransferRoute?.label)
+    }
+
+    @Test
+    fun `compute excludes debt repayments from ordinary expenses and net expense totals`() {
+        val transactions = listOf(
+            Transaction(id = 1, type = TransactionType.INCOME, amount = BigDecimal("2000.00"), tagOrSource = "Salary"),
+            Transaction(id = 2, type = TransactionType.EXPENSE, amount = BigDecimal("150.00"), tagOrSource = "Food"),
+            Transaction(
+                id = 3,
+                type = TransactionType.DEBT_REPAYMENT,
+                amount = BigDecimal("500.00"),
+                tagOrSource = "Debt · Alex",
+                accountId = 1L,
+                targetAccountId = 2L
+            )
+        )
+
+        val summary = AnalyticsCalculator.compute(transactions)
+        assertEquals(BigDecimal("2000.00"), summary.totalIncome)
+        assertEquals(BigDecimal("150.00"), summary.totalExpenses)
+        assertEquals(BigDecimal("1850.00"), summary.netBalance)
+        assertEquals(BigDecimal("500.00"), summary.totalDebtRepayments)
+        assertEquals(1, summary.debtRepaymentCount)
+        assertEquals(1, summary.spendingByTag.size)
+        assertEquals("Food", summary.topSpendingCategory?.label)
     }
 }

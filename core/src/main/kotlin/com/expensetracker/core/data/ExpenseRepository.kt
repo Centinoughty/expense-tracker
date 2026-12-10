@@ -3,6 +3,9 @@ package com.expensetracker.core.data
 import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.Budget
 import com.expensetracker.core.model.Category
+import com.expensetracker.core.model.DebtBorrowing
+import com.expensetracker.core.model.DebtDirection
+import com.expensetracker.core.model.DebtRepayment
 import com.expensetracker.core.model.LocalDatabaseInfo
 import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.RecurringProcessResult
@@ -49,7 +52,8 @@ interface ExpenseRepository {
         typeFilter: TransactionType? = null,
         searchQuery: String? = null,
         startInclusive: Instant? = null,
-        endExclusive: Instant? = null
+        endExclusive: Instant? = null,
+        typesFilter: Collection<TransactionType>? = null
     ): Result<TransactionPage>
 
     suspend fun getTransactionsInRange(
@@ -73,13 +77,35 @@ interface ExpenseRepository {
     suspend fun getNotifiedThresholds(monthKey: String): Result<Set<String>>
     suspend fun markThresholdsNotified(monthKey: String, keys: List<String>): Result<Unit>
 
-    // Wallets / Accounts (multi-profile support with serial numbers & balances)
+    // Wallets / Accounts (multi-profile support with serial numbers, active status & built-in Debt Account)
     suspend fun getAccounts(): Result<List<Account>>
     suspend fun addAccount(name: String, shortName: String): Result<Account>
     suspend fun updateAccount(id: Long, name: String, shortName: String): Result<Account>
     suspend fun setDefaultAccount(id: Long): Result<Unit>
+    suspend fun setAccountActive(id: Long, isActive: Boolean): Result<Account>
     suspend fun reorderAccounts(orderedIds: List<Long>): Result<Unit>
     suspend fun deleteAccount(id: Long): Result<Unit>
+    suspend fun getTransactionsForAccount(accountId: Long, limit: Int = ANALYTICS_FETCH_PAGE_SIZE): Result<List<Transaction>>
+
+    // Built-in Debt Account borrowings, lendings, and repayments
+    suspend fun getDebtBorrowings(): Result<List<DebtBorrowing>>
+    suspend fun addDebtBorrowing(
+        sourceName: String,
+        amount: BigDecimal,
+        borrowDate: LocalDate,
+        dueDate: LocalDate?,
+        note: String?,
+        direction: DebtDirection = DebtDirection.BORROWED,
+        accountId: Long? = null
+    ): Result<DebtBorrowing>
+    suspend fun recordDebtRepayment(
+        borrowingId: Long,
+        accountId: Long,
+        amount: BigDecimal,
+        repaymentDate: LocalDate,
+        note: String?
+    ): Result<DebtRepayment>
+    suspend fun deleteDebtBorrowing(borrowingId: Long): Result<Unit>
 
     // Recurring transactions (expense or income on configured interval + day-before reminders)
     suspend fun getRecurringTransactions(): Result<List<RecurringTransaction>>

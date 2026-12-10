@@ -36,42 +36,78 @@ object InputValidator {
     }
 
     /**
-     * Normalizes an optional expense tag. Blank strings become null.
+     * Live input formatting for category/tag fields:
+     * lowercases text, turns spaces into hyphens, collapses duplicate hyphens, and strips leading hyphens.
      */
-    fun normalizeOptionalTag(rawTag: String?): ValidationResult<String?> {
-        val trimmed = rawTag?.trim().orEmpty()
-        if (trimmed.isEmpty()) {
-            return ValidationResult.Valid(null)
-        }
-        if (trimmed.length > MAX_TAG_LENGTH) {
-            return ValidationResult.Invalid("Tag must be at most $MAX_TAG_LENGTH characters")
-        }
-        return ValidationResult.Valid(trimmed)
+    fun formatCategoryLiveInput(rawInput: String): String {
+        val replaced = rawInput.lowercase()
+            .replace(Regex("\\s"), "-")
+            .replace(Regex("-+"), "-")
+            .trimStart('-')
+        return if (replaced.length > MAX_TAG_LENGTH) replaced.take(MAX_TAG_LENGTH) else replaced
     }
 
     /**
-     * Income requires a non-blank source (e.g., "Salary", "Freelance").
+     * Final normalization before saving:
+     * lowercase, spaces -> single hyphens, trim leading/trailing spaces & hyphens.
+     */
+    fun normalizeCategoryName(rawInput: String?): String {
+        return rawInput.orEmpty()
+            .trim()
+            .lowercase()
+            .replace(Regex("\\s+"), "-")
+            .replace(Regex("-+"), "-")
+            .trim { it == '-' || it.isWhitespace() }
+    }
+
+    /**
+     * Normalizes an optional expense tag. Blank/hyphen-only strings become null.
+     */
+    fun normalizeOptionalTag(rawTag: String?): ValidationResult<String?> {
+        val normalized = normalizeCategoryName(rawTag)
+        if (normalized.isEmpty()) {
+            return ValidationResult.Valid(null)
+        }
+        if (normalized.length > MAX_TAG_LENGTH) {
+            return ValidationResult.Invalid("Tag must be at most $MAX_TAG_LENGTH characters")
+        }
+        return ValidationResult.Valid(normalized)
+    }
+
+    /**
+     * Income requires a non-blank source (e.g., "salary", "freelance").
      */
     fun validateIncomeSource(rawSource: String): ValidationResult<String> {
-        val trimmed = rawSource.trim()
-        if (trimmed.isEmpty()) {
+        val normalized = normalizeCategoryName(rawSource)
+        if (normalized.isEmpty()) {
             return ValidationResult.Invalid("Please enter an income source")
         }
-        if (trimmed.length > MAX_TAG_LENGTH) {
+        if (normalized.length > MAX_TAG_LENGTH) {
             return ValidationResult.Invalid("Source must be at most $MAX_TAG_LENGTH characters")
+        }
+        return ValidationResult.Valid(normalized)
+    }
+
+    fun validateDebtSource(rawSource: String): ValidationResult<String> {
+        val trimmed = rawSource.trim()
+        if (trimmed.isEmpty()) {
+            return ValidationResult.Invalid("Please enter lender / source name")
+        }
+        if (trimmed.length > MAX_TAG_LENGTH) {
+            return ValidationResult.Invalid("Source name must be at most $MAX_TAG_LENGTH characters")
         }
         return ValidationResult.Valid(trimmed)
     }
 
     fun validateCategoryName(rawName: String): ValidationResult<String> {
-        val trimmed = rawName.trim()
-        if (trimmed.isEmpty()) {
+        val normalized = normalizeCategoryName(rawName)
+        if (normalized.isEmpty()) {
             return ValidationResult.Invalid("Category name cannot be empty")
         }
-        if (trimmed.length > MAX_TAG_LENGTH) {
+        if (normalized.length > MAX_TAG_LENGTH) {
             return ValidationResult.Invalid("Category must be at most $MAX_TAG_LENGTH characters")
         }
-        return ValidationResult.Valid(trimmed)
+        return ValidationResult.Valid(normalized)
     }
 
     fun validatePhoneNumber(rawPhone: String): ValidationResult<String> {

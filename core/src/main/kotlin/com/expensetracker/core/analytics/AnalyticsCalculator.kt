@@ -4,6 +4,7 @@ import com.expensetracker.core.model.AnalyticsSummary
 import com.expensetracker.core.model.TagAnalytics
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionType
+import com.expensetracker.core.validation.InputValidator
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -24,6 +25,14 @@ object AnalyticsCalculator {
             fallbackLabel = OTHER_INCOME_LABEL
         )
         val transferBreakdown = computeTransferBreakdown(transactions)
+        var totalDebtRepayments = BigDecimal.ZERO
+        var debtRepaymentCount = 0
+        for (tx in transactions) {
+            if (tx.type == TransactionType.DEBT_REPAYMENT) {
+                totalDebtRepayments = totalDebtRepayments.add(tx.amount)
+                debtRepaymentCount++
+            }
+        }
 
         val totalExpenses = expenseBreakdown.total
         val totalIncome = incomeBreakdown.total
@@ -33,6 +42,7 @@ object AnalyticsCalculator {
             totalExpenses = totalExpenses,
             netBalance = totalIncome.subtract(totalExpenses).setScale(2, RoundingMode.HALF_UP),
             totalTransfers = transferBreakdown.total,
+            totalDebtRepayments = totalDebtRepayments.setScale(2, RoundingMode.HALF_UP),
             topSpendingCategory = expenseBreakdown.categories.firstOrNull(),
             spendingByTag = expenseBreakdown.categories,
             topIncomeSource = incomeBreakdown.categories.firstOrNull(),
@@ -41,7 +51,8 @@ object AnalyticsCalculator {
             transfersByRoute = transferBreakdown.categories,
             expenseCount = expenseBreakdown.count,
             incomeCount = incomeBreakdown.count,
-            transferCount = transferBreakdown.count
+            transferCount = transferBreakdown.count,
+            debtRepaymentCount = debtRepaymentCount
         )
     }
 
@@ -136,23 +147,27 @@ object AnalyticsCalculator {
     }
 
     /**
-     * Filters stored tags as the user types, excluding exact case-insensitive matches.
+     * Filters stored tags as the user types, returning lowercase hyphenated suggestions and
+     * excluding exact case-insensitive matches.
      */
     fun filterTagSuggestions(
         availableTags: List<String>,
         query: String,
         limit: Int = 5
     ): List<String> {
-        val trimmed = query.trim()
-        if (trimmed.isEmpty()) return emptyList()
+        val normalizedQuery = InputValidator.normalizeCategoryName(query)
+        if (normalizedQuery.isEmpty()) return emptyList()
         return availableTags
+            .map { InputValidator.normalizeCategoryName(it) }
+            .filter { it.isNotEmpty() }
+            .distinct()
             .filter { tag ->
-                tag.contains(trimmed, ignoreCase = true) &&
-                    !tag.equals(trimmed, ignoreCase = true)
+                tag.contains(normalizedQuery, ignoreCase = true) &&
+                    tag != normalizedQuery
             }
             .sortedWith(
-                compareByDescending<String> { it.startsWith(trimmed, ignoreCase = true) }
-                    .thenBy { it.lowercase() }
+                compareByDescending<String> { it.startsWith(normalizedQuery, ignoreCase = true) }
+                    .thenBy { it }
             )
             .take(limit)
     }

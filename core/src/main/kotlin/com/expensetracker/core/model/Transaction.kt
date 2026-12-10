@@ -7,7 +7,15 @@ import java.time.LocalDate
 enum class TransactionType {
     EXPENSE,
     INCOME,
-    TRANSFER
+    TRANSFER,
+    DEBT_REPAYMENT,
+    DEBT_LENDING,
+    DEBT_COLLECTION
+}
+
+enum class DebtDirection {
+    BORROWED,
+    LENT
 }
 
 enum class RecurrenceInterval(
@@ -50,8 +58,46 @@ data class Account(
     val name: String,
     val shortName: String,
     val isDefault: Boolean = false,
+    val isActive: Boolean = true,
+    val isDebt: Boolean = false,
     val balance: BigDecimal = BigDecimal.ZERO,
     val createdAt: Instant = Instant.now()
+)
+
+data class DebtRepayment(
+    val id: Long = 0L,
+    val borrowingId: Long,
+    val sourceName: String,
+    val accountId: Long,
+    val accountSerialNumber: Int,
+    val accountName: String,
+    val accountShortName: String,
+    val amount: BigDecimal,
+    val repaymentDate: LocalDate,
+    val note: String? = null,
+    val transactionId: Long? = null,
+    val createdAt: Instant = Instant.now()
+)
+
+data class DebtBorrowing(
+    val id: Long = 0L,
+    val direction: DebtDirection = DebtDirection.BORROWED,
+    val sourceName: String,
+    val amount: BigDecimal,
+    val repaidAmount: BigDecimal = BigDecimal.ZERO,
+    val remainingAmount: BigDecimal = amount,
+    val borrowDate: LocalDate,
+    val dueDate: LocalDate? = null,
+    val note: String? = null,
+    val accountId: Long? = null,
+    val accountSerialNumber: Int? = null,
+    val accountName: String? = null,
+    val accountShortName: String? = null,
+    val lendingTransactionId: Long? = null,
+    val isSettled: Boolean = false,
+    val settledAt: Instant? = null,
+    val createdAt: Instant = Instant.now(),
+    val repayments: List<DebtRepayment> = emptyList()
 )
 
 /**
@@ -148,6 +194,7 @@ data class AnalyticsSummary(
     val totalExpenses: BigDecimal = BigDecimal.ZERO,
     val netBalance: BigDecimal = BigDecimal.ZERO,
     val totalTransfers: BigDecimal = BigDecimal.ZERO,
+    val totalDebtRepayments: BigDecimal = BigDecimal.ZERO,
     val topSpendingCategory: TagAnalytics? = null,
     val spendingByTag: List<TagAnalytics> = emptyList(),
     val topIncomeSource: TagAnalytics? = null,
@@ -156,7 +203,8 @@ data class AnalyticsSummary(
     val transfersByRoute: List<TagAnalytics> = emptyList(),
     val expenseCount: Int = 0,
     val incomeCount: Int = 0,
-    val transferCount: Int = 0
+    val transferCount: Int = 0,
+    val debtRepaymentCount: Int = 0
 )
 
 data class UserSettings(
