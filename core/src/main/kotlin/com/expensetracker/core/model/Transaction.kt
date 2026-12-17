@@ -12,6 +12,7 @@ enum class TransactionType {
     DEBT_REPAYMENT,
     DEBT_LENDING,
     DEBT_COLLECTION,
+    DEBT_BORROWING,
     CREDIT_CARD_SETTLEMENT
 }
 
