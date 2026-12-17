@@ -543,8 +543,9 @@ private fun DebtEntryItem(
                 Text(
                     text = buildString {
                         append(formatExpandedLocalDate(entry.borrowDate))
-                        if (isLent && entry.accountShortName != null) {
-                            append(" · From #${entry.accountSerialNumber} ${entry.accountShortName}")
+                        if (entry.accountShortName != null) {
+                            val prefix = if (isLent) "From" else "To"
+                            append(" · $prefix #${entry.accountSerialNumber} ${entry.accountShortName}")
                         }
                         entry.dueDate?.let { append(" · Due ${formatExpandedLocalDate(it)}") }
                     },
@@ -759,7 +760,7 @@ private fun RecordDebtDialog(
     var amountInput by remember { mutableStateOf("") }
     var selectedAccountId by remember(activeWallets) {
         mutableLongStateOf(
-            activeWallets.firstOrNull { it.isDefault }?.id ?: activeWallets.firstOrNull()?.id ?: 1L
+            activeWallets.firstOrNull { it.isDefault }?.id ?: activeWallets.firstOrNull()?.id ?: 0L
         )
     }
     var borrowDate by remember { mutableStateOf(LocalDate.now()) }
@@ -888,8 +889,22 @@ private fun RecordDebtDialog(
                     )
                 )
 
-                if (direction == DebtDirection.LENT && activeWallets.isNotEmpty()) {
-                    Text("Lend From Wallet / Account", style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+                if (activeWallets.isEmpty()) {
+                    Text(
+                        text = "No active debit wallet available. Add or reactivate a debit wallet under Profile -> Manage Accounts.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    Text(
+                        text = if (direction == DebtDirection.LENT) {
+                            "Lend From Debit Wallet"
+                        } else {
+                            "Add Borrowed Amount To Debit Wallet"
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1021,6 +1036,7 @@ private fun RecordDebtDialog(
             Button(
                 onClick = {
                     focusManager.clearFocus()
+                    val validWalletId = selectedAccountId.takeIf { id -> activeWallets.any { it.id == id } }
                     onConfirm(
                         sourceName,
                         amountInput,
@@ -1028,10 +1044,10 @@ private fun RecordDebtDialog(
                         dueDate,
                         noteInput,
                         direction,
-                        if (direction == DebtDirection.LENT) selectedAccountId else null
+                        validWalletId
                     )
                 },
-                enabled = !isSubmitting,
+                enabled = !isSubmitting && activeWallets.isNotEmpty(),
                 modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)

@@ -51,7 +51,8 @@ enum class TransactionFilter(
         setOf(
             TransactionType.DEBT_REPAYMENT,
             TransactionType.DEBT_LENDING,
-            TransactionType.DEBT_COLLECTION
+            TransactionType.DEBT_COLLECTION,
+            TransactionType.DEBT_BORROWING
         )
     ),
     CREDIT_CARD("Card Bills", TransactionType.CREDIT_CARD_SETTLEMENT)

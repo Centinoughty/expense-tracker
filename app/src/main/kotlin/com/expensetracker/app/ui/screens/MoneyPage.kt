@@ -653,7 +653,8 @@ fun MoneyPage(
             TransactionType.CREDIT_CARD_SETTLEMENT -> "Card Bill (${tx.accountShortName} -> ${tx.targetAccountShortName ?: "?"})"
             TransactionType.DEBT_REPAYMENT,
             TransactionType.DEBT_LENDING,
-            TransactionType.DEBT_COLLECTION -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Debt Entry"
+            TransactionType.DEBT_COLLECTION,
+            TransactionType.DEBT_BORROWING -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Debt Entry"
             else -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
         }
         AlertDialog(
@@ -1154,7 +1155,8 @@ private fun TransactionTableRow(
     val isCardSettlement = transaction.type == TransactionType.CREDIT_CARD_SETTLEMENT
     val isDebtFlow = transaction.type == TransactionType.DEBT_REPAYMENT ||
         transaction.type == TransactionType.DEBT_LENDING ||
-        transaction.type == TransactionType.DEBT_COLLECTION
+        transaction.type == TransactionType.DEBT_COLLECTION ||
+        transaction.type == TransactionType.DEBT_BORROWING
 
     val serialLabel = if (isTransfer || isCardSettlement) {
         "${transaction.accountSerialNumber}→${transaction.targetAccountSerialNumber ?: "?"}"
@@ -1173,7 +1175,8 @@ private fun TransactionTableRow(
         }
         TransactionType.DEBT_REPAYMENT,
         TransactionType.DEBT_LENDING,
-        TransactionType.DEBT_COLLECTION -> {
+        TransactionType.DEBT_COLLECTION,
+        TransactionType.DEBT_BORROWING -> {
             transaction.tagOrSource?.takeIf { it.isNotBlank() } ?: "Debt"
         }
         else -> {
@@ -1195,7 +1198,8 @@ private fun TransactionTableRow(
         TransactionType.DEBT_REPAYMENT,
         TransactionType.DEBT_LENDING ->
             "-${formatCurrency(transaction.amount, currencySymbol)}"
-        TransactionType.DEBT_COLLECTION ->
+        TransactionType.DEBT_COLLECTION,
+        TransactionType.DEBT_BORROWING ->
             "+${formatCurrency(transaction.amount, currencySymbol)}"
     }
 
@@ -1206,7 +1210,8 @@ private fun TransactionTableRow(
         TransactionType.CREDIT_CARD_SETTLEMENT,
         TransactionType.DEBT_REPAYMENT,
         TransactionType.DEBT_LENDING,
-        TransactionType.DEBT_COLLECTION -> AccentBlueText
+        TransactionType.DEBT_COLLECTION,
+        TransactionType.DEBT_BORROWING -> AccentBlueText
     }
 
     Row(

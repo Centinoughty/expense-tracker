@@ -1646,11 +1646,14 @@ private fun AccountDetailsHistoryDialog(
                                 }
                                 TransactionType.DEBT_REPAYMENT,
                                 TransactionType.DEBT_LENDING,
-                                TransactionType.DEBT_COLLECTION -> tx.tagOrSource ?: "Debt"
+                                TransactionType.DEBT_COLLECTION,
+                                TransactionType.DEBT_BORROWING -> tx.tagOrSource ?: "Debt"
                                 else -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
                             }
                             val txAmount = when (tx.type) {
-                                TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
+                                TransactionType.INCOME,
+                                TransactionType.DEBT_COLLECTION,
+                                TransactionType.DEBT_BORROWING ->
                                     "+${formatCurrency(tx.amount, currency)}"
                                 TransactionType.EXPENSE -> formatCurrency(tx.amount, currency)
                                 TransactionType.DEBT_REPAYMENT,
@@ -1670,7 +1673,8 @@ private fun AccountDetailsHistoryDialog(
                                 tx.type == TransactionType.CREDIT_CARD_SETTLEMENT ||
                                     tx.type == TransactionType.DEBT_REPAYMENT ||
                                     tx.type == TransactionType.DEBT_LENDING ||
-                                    tx.type == TransactionType.DEBT_COLLECTION -> AccentBlueText
+                                    tx.type == TransactionType.DEBT_COLLECTION ||
+                                    tx.type == TransactionType.DEBT_BORROWING -> AccentBlueText
                                 else -> TextWhite
                             }
                             Row(

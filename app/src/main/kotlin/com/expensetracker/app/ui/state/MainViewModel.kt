@@ -1330,6 +1330,25 @@ class MainViewModel(
             _uiState.update { it.copy(debtError = noteValidation.errorMessage) }
             return
         }
+        if (dueDate != null && dueDate.isBefore(borrowDate)) {
+            _uiState.update { it.copy(debtError = "Repayment date cannot be before borrowing date") }
+            return
+        }
+        val targetDebitAccount = accountId?.let { id ->
+            state.activeFundingAccounts.firstOrNull { it.id == id }
+        }
+        if (targetDebitAccount == null) {
+            _uiState.update {
+                it.copy(
+                    debtError = if (state.activeFundingAccounts.isEmpty()) {
+                        "No active debit wallet available"
+                    } else {
+                        "Select an active debit wallet"
+                    }
+                )
+            }
+            return
+        }
 
         val source = (sourceValidation as ValidationResult.Valid).value
         val amount = (amountValidation as ValidationResult.Valid).value
@@ -1344,21 +1363,19 @@ class MainViewModel(
                 dueDate = dueDate,
                 note = note,
                 direction = direction,
-                accountId = accountId
+                accountId = targetDebitAccount.id
             ).fold(
                 onSuccess = {
                     _uiState.update { it.copy(isSubmittingDebt = false, debtError = null) }
                     refreshDebtBorrowings()
                     refreshAccounts()
-                    if (direction == DebtDirection.LENT) {
-                        loadFirstTransactionsPage()
-                        loadPeriodAnalytics()
-                    }
+                    loadFirstTransactionsPage()
+                    loadPeriodAnalytics()
                     _messages.tryEmit(
                         if (direction == DebtDirection.LENT) {
                             "Lent to $source recorded"
                         } else {
-                            "Borrowing from $source recorded"
+                            "Borrowing from $source added to ${targetDebitAccount.name}"
                         }
                     )
                     onSuccess?.invoke()
