@@ -10,6 +10,7 @@ import com.expensetracker.core.analytics.PeriodRangeCalculator
 import com.expensetracker.core.data.ExpenseRepository
 import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.BudgetAlert
+import com.expensetracker.core.model.CreditCardReminder
 import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.DebtDirection
 import com.expensetracker.core.model.LocalDatabaseInfo
@@ -52,6 +53,9 @@ class MainViewModel(
     private val _recurringReminders = MutableSharedFlow<List<RecurringTransaction>>(extraBufferCapacity = 8)
     val recurringReminders: SharedFlow<List<RecurringTransaction>> = _recurringReminders.asSharedFlow()
 
+    private val _creditCardReminders = MutableSharedFlow<List<CreditCardReminder>>(extraBufferCapacity = 8)
+    val creditCardReminders: SharedFlow<List<CreditCardReminder>> = _creditCardReminders.asSharedFlow()
+
     private var historyLoadJob: Job? = null
     private var analyticsLoadJob: Job? = null
 
@@ -64,7 +68,10 @@ class MainViewModel(
     private fun buildInitialState(): MainUiState {
         val cachedProfile = configStore.loadCachedUserSettings()
         val pinEnabled = configStore.isPinSet()
-        val bioEnabled = configStore.isBiometricEnabled()
+        val bioEnabled = pinEnabled && configStore.isBiometricEnabled()
+        if (!pinEnabled && configStore.isBiometricEnabled()) {
+            configStore.setBiometricEnabled(false)
+        }
         configStore.setLastActiveTimestampMs(System.currentTimeMillis())
         return MainUiState(
             userSettings = cachedProfile,
@@ -221,6 +228,9 @@ class MainViewModel(
                     loadFirstTransactionsPage()
                     loadPeriodAnalytics()
                     evaluateAndDispatchBudgetAlerts(affectedCategory = tag)
+                    if (state.activeAccount.isCreditCard) {
+                        processCreditCardRemindersInternal(LocalDate.now())
+                    }
                     val label = tag?.let { " ($it)" }.orEmpty()
                     _messages.tryEmit("Expense added$label")
                 },
@@ -942,6 +952,188 @@ class MainViewModel(
         }
     }
 
+    fun addCreditCardAccount(
+        rawName: String,
+        rawShortName: String,
+        rawCreditLimit: String,
+        rawBillingDay: String,
+        rawSettlementDay: String,
+        plannedSettlementAccountId: Long? = null
+    ) {
+        val nameResult = InputValidator.validateAccountName(rawName)
+        if (nameResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = nameResult.errorMessage) }
+            return
+        }
+        val validName = (nameResult as ValidationResult.Valid).value
+        val shortResult = InputValidator.normalizeAccountShortName(rawShortName, validName)
+        if (shortResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = shortResult.errorMessage) }
+            return
+        }
+        val validShort = (shortResult as ValidationResult.Valid).value
+        val limitResult = InputValidator.validateAmount(rawCreditLimit)
+        if (limitResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = limitResult.errorMessage.replace("Amount", "Credit limit")) }
+            return
+        }
+        val billingResult = InputValidator.validateDayOfMonth(rawBillingDay, "Billing date")
+        if (billingResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = billingResult.errorMessage) }
+            return
+        }
+        val settlementResult = InputValidator.validateDayOfMonth(rawSettlementDay, "Last settlement date")
+        if (settlementResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = settlementResult.errorMessage) }
+            return
+        }
+
+        viewModelScope.launch {
+            repository.addCreditCardAccount(
+                name = validName,
+                shortName = validShort,
+                creditLimit = (limitResult as ValidationResult.Valid).value,
+                billingDay = (billingResult as ValidationResult.Valid).value,
+                settlementDay = (settlementResult as ValidationResult.Valid).value,
+                plannedSettlementAccountId = plannedSettlementAccountId
+            ).fold(
+                onSuccess = { created ->
+                    _uiState.update { it.copy(accountError = null) }
+                    refreshAccounts()
+                    _messages.tryEmit("Credit card #${created.serialNumber} ${created.name} added")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Could not add credit card")
+                    }
+                }
+            )
+        }
+    }
+
+    fun updateCreditCardAccount(
+        accountId: Long,
+        rawName: String,
+        rawShortName: String,
+        rawCreditLimit: String,
+        rawBillingDay: String,
+        rawSettlementDay: String,
+        plannedSettlementAccountId: Long? = null
+    ) {
+        val nameResult = InputValidator.validateAccountName(rawName)
+        if (nameResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = nameResult.errorMessage) }
+            return
+        }
+        val validName = (nameResult as ValidationResult.Valid).value
+        val shortResult = InputValidator.normalizeAccountShortName(rawShortName, validName)
+        if (shortResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = shortResult.errorMessage) }
+            return
+        }
+        val validShort = (shortResult as ValidationResult.Valid).value
+        val limitResult = InputValidator.validateAmount(rawCreditLimit)
+        if (limitResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = limitResult.errorMessage.replace("Amount", "Credit limit")) }
+            return
+        }
+        val billingResult = InputValidator.validateDayOfMonth(rawBillingDay, "Billing date")
+        if (billingResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = billingResult.errorMessage) }
+            return
+        }
+        val settlementResult = InputValidator.validateDayOfMonth(rawSettlementDay, "Last settlement date")
+        if (settlementResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = settlementResult.errorMessage) }
+            return
+        }
+
+        viewModelScope.launch {
+            repository.updateCreditCardAccount(
+                id = accountId,
+                name = validName,
+                shortName = validShort,
+                creditLimit = (limitResult as ValidationResult.Valid).value,
+                billingDay = (billingResult as ValidationResult.Valid).value,
+                settlementDay = (settlementResult as ValidationResult.Valid).value,
+                plannedSettlementAccountId = plannedSettlementAccountId
+            ).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(accountError = null) }
+                    refreshAccounts()
+                    loadFirstTransactionsPage()
+                    refreshRecurringTransactions()
+                    processCreditCardRemindersInternal(LocalDate.now())
+                    _messages.tryEmit("Credit card updated")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Failed to update credit card")
+                    }
+                }
+            )
+        }
+    }
+
+    fun setCreditCardPlannedAccount(cardAccountId: Long, plannedAccountId: Long?) {
+        viewModelScope.launch {
+            repository.setCreditCardPlannedAccount(cardAccountId, plannedAccountId).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(accountError = null) }
+                    refreshAccounts()
+                    _messages.tryEmit("Settlement plan updated")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Failed to update settlement plan")
+                    }
+                }
+            )
+        }
+    }
+
+    fun settleCreditCard(
+        cardAccountId: Long,
+        fromAccountId: Long,
+        rawAmount: String,
+        rawNote: String = ""
+    ) {
+        val amountResult = InputValidator.validateAmount(rawAmount)
+        if (amountResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = amountResult.errorMessage) }
+            return
+        }
+        val noteResult = InputValidator.normalizeOptionalNote(rawNote)
+        if (noteResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(accountError = noteResult.errorMessage) }
+            return
+        }
+        val amount = (amountResult as ValidationResult.Valid).value
+        val note = (noteResult as ValidationResult.Valid).value
+
+        viewModelScope.launch {
+            repository.settleCreditCard(
+                cardAccountId = cardAccountId,
+                fromAccountId = fromAccountId,
+                amount = amount,
+                note = note
+            ).fold(
+                onSuccess = {
+                    _uiState.update { it.copy(accountError = null) }
+                    refreshAccounts()
+                    loadFirstTransactionsPage()
+                    loadPeriodAnalytics()
+                    _messages.tryEmit("Credit card payment recorded")
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(accountError = err.message ?: "Failed to settle credit card")
+                    }
+                }
+            )
+        }
+    }
+
     fun setDefaultAccount(accountId: Long) {
         viewModelScope.launch {
             repository.setDefaultAccount(accountId).fold(
@@ -1335,11 +1527,23 @@ class MainViewModel(
 
     fun removeSecurityPin() {
         configStore.clearPin()
-        _uiState.update { it.copy(isPinEnabled = false) }
-        _messages.tryEmit("PIN lock removed")
+        val hadBiometric = configStore.isBiometricEnabled()
+        if (hadBiometric) {
+            configStore.setBiometricEnabled(false)
+        }
+        _uiState.update { it.copy(isPinEnabled = false, isBiometricEnabled = false) }
+        _messages.tryEmit(
+            if (hadBiometric) "PIN lock and fingerprint unlock removed" else "PIN lock removed"
+        )
     }
 
     fun setBiometricEnabled(enabled: Boolean) {
+        if (enabled && !configStore.isPinSet()) {
+            configStore.setBiometricEnabled(false)
+            _uiState.update { it.copy(isBiometricEnabled = false) }
+            _messages.tryEmit("Set a 4-digit PIN first to enable fingerprint unlock")
+            return
+        }
         configStore.setBiometricEnabled(enabled)
         _uiState.update { it.copy(isBiometricEnabled = enabled) }
         _messages.tryEmit(if (enabled) "Fingerprint unlock enabled" else "Fingerprint unlock disabled")
@@ -1476,12 +1680,26 @@ class MainViewModel(
         }
     }
 
+    private suspend fun processCreditCardRemindersInternal(today: LocalDate = LocalDate.now()) {
+        val reminders = repository.processDueCreditCardReminders(today).getOrNull().orEmpty()
+        if (reminders.isNotEmpty()) {
+            _creditCardReminders.tryEmit(reminders)
+        }
+    }
+
+    fun processDueCreditCardReminders(today: LocalDate = LocalDate.now()) {
+        viewModelScope.launch {
+            processCreditCardRemindersInternal(today)
+        }
+    }
+
     fun refreshFromDatabase() {
         viewModelScope.launch {
             val dbInfo = repository.initialize().getOrElse {
                 LocalDatabaseInfo(isReady = false)
             }
             processRecurringInternal(LocalDate.now())
+            processCreditCardRemindersInternal(LocalDate.now())
             val allAccounts = repository.getAccounts().getOrElse { emptyList() }
             val regularAccounts = allAccounts.filter { !it.isDebt }
             val builtInDebt = allAccounts.firstOrNull { it.isDebt }
@@ -1517,7 +1735,7 @@ class MainViewModel(
                     currencyDraft = loadedSettings.currencySymbol,
                     profileImageDraft = loadedSettings.profileImagePath,
                     isPinEnabled = configStore.isPinSet(),
-                    isBiometricEnabled = configStore.isBiometricEnabled()
+                    isBiometricEnabled = configStore.isPinSet() && configStore.isBiometricEnabled()
                 )
             }
             loadFirstTransactionsPage()
@@ -1529,21 +1747,7 @@ class MainViewModel(
     companion object {
         const val INACTIVITY_TIMEOUT_MS = 10L * 60L * 1000L
 
-        fun filterDecimalInput(raw: String): String {
-            val result = StringBuilder()
-            var hasDot = false
-            for (ch in raw) {
-                when {
-                    ch.isDigit() -> result.append(ch)
-                    ch == '.' && !hasDot -> {
-                        if (result.isEmpty()) result.append('0')
-                        result.append('.')
-                        hasDot = true
-                    }
-                }
-            }
-            return result.toString()
-        }
+        fun filterDecimalInput(raw: String): String = InputValidator.filterDecimalInput(raw)
     }
 
     class Factory(

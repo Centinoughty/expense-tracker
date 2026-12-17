@@ -239,6 +239,18 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
         }
     }
 
+    LaunchedEffect(viewModel) {
+        viewModel.creditCardReminders.collectLatest { reminders ->
+            val currency = viewModel.uiState.value.userSettings.currencySymbol
+            val posted = BudgetNotificationHelper.showCreditCardReminders(context, reminders, currency)
+            if (!posted && reminders.isNotEmpty()) {
+                val first = reminders.first()
+                val whenText = if (first.daysRemaining == 1) "tomorrow" else "in ${first.daysRemaining} days"
+                snackbarHostState.showSnackbar("Card bill due $whenText: ${first.accountName}")
+            }
+        }
+    }
+
     LaunchedEffect(state.isAppLocked) {
         if (!state.isAppLocked) {
             while (true) {
@@ -314,6 +326,8 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                             viewModel.submitIncome(accountId = accountId, onSuccess = onSuccess)
                         },
                         onTransferBetweenWallets = viewModel::transferBetweenWallets,
+                        onSetCreditCardPlannedAccount = viewModel::setCreditCardPlannedAccount,
+                        onSettleCreditCard = viewModel::settleCreditCard,
                         onClearMoneyError = viewModel::clearMoneyError,
                         onOpenDebtManagement = viewModel::openDebtManagement,
                         onShowMessage = viewModel::notifyMessage,
@@ -343,6 +357,29 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         },
                         onAddAccount = viewModel::addAccount,
                         onEditAccount = viewModel::updateAccount,
+                        onAddCreditCardAccount = { name, short, limit, billDay, settleDay, plannedId ->
+                            requestNotificationPermissionIfNeeded()
+                            viewModel.addCreditCardAccount(
+                                rawName = name,
+                                rawShortName = short,
+                                rawCreditLimit = limit,
+                                rawBillingDay = billDay,
+                                rawSettlementDay = settleDay,
+                                plannedSettlementAccountId = plannedId
+                            )
+                        },
+                        onEditCreditCardAccount = { id, name, short, limit, billDay, settleDay, plannedId ->
+                            requestNotificationPermissionIfNeeded()
+                            viewModel.updateCreditCardAccount(
+                                accountId = id,
+                                rawName = name,
+                                rawShortName = short,
+                                rawCreditLimit = limit,
+                                rawBillingDay = billDay,
+                                rawSettlementDay = settleDay,
+                                plannedSettlementAccountId = plannedId
+                            )
+                        },
                         onSetDefaultAccount = viewModel::setDefaultAccount,
                         onSetAccountActive = viewModel::setAccountActive,
                         onMoveAccount = viewModel::moveAccount,
@@ -381,6 +418,8 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         onRequestBiometricToggle = { enable ->
                             if (!enable) {
                                 viewModel.setBiometricEnabled(false)
+                            } else if (!state.isPinEnabled) {
+                                viewModel.notifyMessage("Set a 4-digit PIN first to enable fingerprint unlock")
                             } else {
                                 val hostActivity = activity
                                 if (hostActivity == null || !isBiometricAvailable) {

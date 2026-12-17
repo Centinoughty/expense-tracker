@@ -112,7 +112,7 @@ fun DebtManagementScreen(
     val activeGrouped = state.groupedDebtEntries(activeEntries)
     val settledGrouped = state.groupedDebtEntries(settledEntries)
     val allRepayments = state.allDebtRepayments
-    val activeWallets = state.activeRegularAccounts
+    val activeWallets = state.activeFundingAccounts
 
     var selectedTab by remember { mutableStateOf(DebtTab.ACTIVE) }
     var showAddDebtDialog by remember { mutableStateOf(false) }

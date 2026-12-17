@@ -172,6 +172,13 @@ fun AnalyticsPage(
                         color = TextMuted
                     )
                 }
+                if (analytics.creditCardSettlementCount > 0) {
+                    Text(
+                        text = "Card Settlements: ${formatCurrency(analytics.totalCreditCardSettlements, currency)} (${analytics.creditCardSettlementCount}) · not counted as expenses",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+                }
             }
         }
 

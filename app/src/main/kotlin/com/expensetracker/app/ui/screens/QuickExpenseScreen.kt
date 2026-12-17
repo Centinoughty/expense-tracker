@@ -1,11 +1,15 @@
 package com.expensetracker.app.ui.screens
 
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -36,8 +40,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -52,10 +54,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -69,9 +74,17 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import com.expensetracker.app.ui.state.MainUiState
+import com.expensetracker.core.model.Account
 import com.expensetracker.app.ui.state.MainViewModel
 import com.expensetracker.app.ui.theme.AccentBlue
 import com.expensetracker.app.ui.theme.AccentBlueText
@@ -120,10 +133,16 @@ fun QuickExpenseScreen(
         }
     }
 
+    val amountFontSize = when {
+        state.expenseAmountInput.length <= 6 -> 48.sp
+        state.expenseAmountInput.length <= 8 -> 38.sp
+        else -> 32.sp
+    }
+
     val amountTextStyle = TextStyle(
         fontFamily = PoppinsFontFamily,
         color = TextWhite,
-        fontSize = 48.sp,
+        fontSize = amountFontSize,
         fontWeight = FontWeight.Bold
     )
 
@@ -166,6 +185,19 @@ fun QuickExpenseScreen(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (state.activeAccount.isCreditCard) {
+                        Surface(
+                            color = AccentBlue.copy(alpha = 0.18f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "Card",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AccentBlueText,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
                     if (accounts.size > 1) {
                         Icon(
                             imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -176,46 +208,23 @@ fun QuickExpenseScreen(
                     }
                 }
 
-                DropdownMenu(
+                OriginAwareWalletMenu(
                     expanded = walletMenuExpanded,
-                    onDismissRequest = { walletMenuExpanded = false },
-                    containerColor = DarkCardSurface
-                ) {
-                    accounts.forEach { acc ->
-                        val isSelected = acc.id == state.activeAccount.id
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "${acc.name} (${acc.shortName})",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = if (isSelected) AccentBlueText else TextWhite
-                                )
-                            },
-                            trailingIcon = if (isSelected) {
-                                {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = null,
-                                        tint = AccentBlueText,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            onClick = {
-                                onSelectAccount(acc.id)
-                                walletMenuExpanded = false
-                            }
-                        )
-                    }
-                }
+                    accounts = accounts,
+                    selectedAccountId = state.activeAccount.id,
+                    onSelectAccount = { id ->
+                        onSelectAccount(id)
+                        walletMenuExpanded = false
+                    },
+                    onDismissRequest = { walletMenuExpanded = false }
+                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            // Borderless centered Rupees amount input
+            // Borderless centered static amount input (adaptive sizing prevents horizontal scroll)
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -225,10 +234,8 @@ fun QuickExpenseScreen(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(
-                    modifier = Modifier
-                        .widthIn(min = 34.dp, max = 260.dp)
-                        .clipToBounds(),
-                    contentAlignment = Alignment.Center
+                    modifier = Modifier.widthIn(min = 34.dp),
+                    contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
                         text = state.expenseAmountInput.ifEmpty { "0" },
@@ -270,11 +277,15 @@ fun QuickExpenseScreen(
                             .matchParentSize()
                             .semantics { contentDescription = "Expense amount" },
                         textStyle = amountTextStyle,
-                        singleLine = true,
+                        singleLine = false,
+                        maxLines = 1,
                         cursorBrush = SolidColor(AccentBlue),
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Decimal,
                             imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
                         )
                     )
                 }
@@ -466,6 +477,144 @@ private fun MinimalSubmitButton(
                 modifier = Modifier.size(22.dp),
                 tint = Color.White
             )
+        }
+    }
+}
+
+@Composable
+private fun OriginAwareWalletMenu(
+    expanded: Boolean,
+    accounts: List<Account>,
+    selectedAccountId: Long,
+    onSelectAccount: (Long) -> Unit,
+    onDismissRequest: () -> Unit
+) {
+    val transitionState = remember { MutableTransitionState(false) }
+    transitionState.targetState = expanded
+    if (!transitionState.currentState && !transitionState.targetState) return
+
+    val density = LocalDensity.current
+    val gapPx = remember(density) { with(density) { 6.dp.roundToPx() } }
+    val marginPx = remember(density) { with(density) { 16.dp.roundToPx() } }
+    var resolvedOrigin by remember { mutableStateOf(TransformOrigin(0.5f, 0f)) }
+
+    val positionProvider = remember(gapPx, marginPx) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize
+            ): IntOffset {
+                val anchorCenterX = anchorBounds.left + anchorBounds.width / 2
+                val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+                val x = (anchorCenterX - popupContentSize.width / 2).coerceIn(marginPx, maxX)
+
+                val spaceBelow = windowSize.height - anchorBounds.bottom - marginPx
+                val spaceAbove = anchorBounds.top - marginPx
+                val opensBelow = spaceBelow >= popupContentSize.height + gapPx || spaceBelow >= spaceAbove
+
+                val y = if (opensBelow) {
+                    (anchorBounds.bottom + gapPx)
+                        .coerceAtMost((windowSize.height - popupContentSize.height - marginPx).coerceAtLeast(marginPx))
+                } else {
+                    (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
+                }
+
+                val pivotX = ((anchorCenterX - x).toFloat() / popupContentSize.width.coerceAtLeast(1))
+                    .coerceIn(0.05f, 0.95f)
+                val pivotY = if (opensBelow) 0f else 1f
+                resolvedOrigin = TransformOrigin(pivotX, pivotY)
+
+                return IntOffset(x, y)
+            }
+        }
+    }
+
+    val transition = rememberTransition(transitionState, label = "originWalletMenu")
+    val scale by transition.animateFloat(
+        transitionSpec = { tween(durationMillis = 160) },
+        label = "menuScale"
+    ) { isOpen ->
+        if (isOpen) 1f else 0.84f
+    }
+    val alpha by transition.animateFloat(
+        transitionSpec = { tween(durationMillis = 130) },
+        label = "menuAlpha"
+    ) { isOpen ->
+        if (isOpen) 1f else 0f
+    }
+
+    Popup(
+        popupPositionProvider = positionProvider,
+        onDismissRequest = onDismissRequest,
+        properties = PopupProperties(focusable = true)
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(min = 210.dp, max = 300.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    this.alpha = alpha
+                    transformOrigin = resolvedOrigin
+                },
+            shape = RoundedCornerShape(14.dp),
+            color = DarkCardSurface,
+            border = BorderStroke(1.dp, BorderSubtle),
+            shadowElevation = 8.dp
+        ) {
+            Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                accounts.forEach { acc ->
+                    val isSelected = acc.id == selectedAccountId
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 46.dp)
+                            .clickable { onSelectAccount(acc.id) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "${acc.name} (${acc.shortName})",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (isSelected) AccentBlueText else TextWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (acc.isCreditCard) {
+                                Surface(
+                                    color = AccentBlue.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Card",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AccentBlueText,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                        if (isSelected) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = AccentBlueText,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

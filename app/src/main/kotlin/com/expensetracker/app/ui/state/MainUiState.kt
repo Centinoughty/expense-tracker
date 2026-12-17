@@ -53,7 +53,8 @@ enum class TransactionFilter(
             TransactionType.DEBT_LENDING,
             TransactionType.DEBT_COLLECTION
         )
-    )
+    ),
+    CREDIT_CARD("Card Bills", TransactionType.CREDIT_CARD_SETTLEMENT)
 }
 
 enum class AnalyticsViewMode(val label: String) {
@@ -169,6 +170,12 @@ data class MainUiState(
 ) {
     val activeRegularAccounts: List<Account>
         get() = accounts.filter { it.isActive && !it.isDebt }
+
+    val activeFundingAccounts: List<Account>
+        get() = accounts.filter { it.isActive && !it.isDebt && !it.isCreditCard }
+
+    val activeCreditCards: List<Account>
+        get() = accounts.filter { it.isActive && !it.isDebt && it.isCreditCard }
 
     val inactiveRegularAccounts: List<Account>
         get() = accounts.filter { !it.isActive && !it.isDebt }

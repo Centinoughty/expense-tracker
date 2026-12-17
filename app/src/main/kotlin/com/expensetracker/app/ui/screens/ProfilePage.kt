@@ -2,12 +2,17 @@ package com.expensetracker.app.ui.screens
 
 import android.graphics.BitmapFactory
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationEndReason
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -72,6 +78,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -82,13 +89,17 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -121,6 +132,7 @@ import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.validation.InputValidator
+import com.expensetracker.core.validation.ValidationResult
 import java.io.File
 import java.math.BigDecimal
 import java.time.Instant
@@ -144,6 +156,8 @@ fun ProfilePage(
     // Accounts management callbacks
     onAddAccount: (String, String) -> Unit,
     onEditAccount: (Long, String, String) -> Unit,
+    onAddCreditCardAccount: (String, String, String, String, String, Long?) -> Unit,
+    onEditCreditCardAccount: (Long, String, String, String, String, String, Long?) -> Unit,
     onSetDefaultAccount: (Long) -> Unit,
     onSetAccountActive: (Long, Boolean) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
@@ -191,6 +205,8 @@ fun ProfilePage(
             state = state,
             onAddAccount = onAddAccount,
             onEditAccount = onEditAccount,
+            onAddCreditCardAccount = onAddCreditCardAccount,
+            onEditCreditCardAccount = onEditCreditCardAccount,
             onSetDefaultAccount = onSetDefaultAccount,
             onSetAccountActive = onSetAccountActive,
             onMoveAccount = onMoveAccount,
@@ -559,6 +575,8 @@ private fun ManageAccountsScreen(
     state: MainUiState,
     onAddAccount: (String, String) -> Unit,
     onEditAccount: (Long, String, String) -> Unit,
+    onAddCreditCardAccount: (String, String, String, String, String, Long?) -> Unit,
+    onEditCreditCardAccount: (Long, String, String, String, String, String, Long?) -> Unit,
     onSetDefaultAccount: (Long) -> Unit,
     onSetAccountActive: (Long, Boolean) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
@@ -571,15 +589,29 @@ private fun ManageAccountsScreen(
     val focusManager = LocalFocusManager.current
     val currency = state.userSettings.currencySymbol
     val activeRegularAccounts = state.activeRegularAccounts
+    val activeFundingAccounts = state.activeFundingAccounts
     val inactiveRegularAccounts = state.inactiveRegularAccounts
     val debtAccount = state.debtAccount
 
     var showAddDialog by remember { mutableStateOf(false) }
+    var addAsCreditCard by remember { mutableStateOf(false) }
     var nameInput by remember { mutableStateOf("") }
     var shortNameInput by remember { mutableStateOf("") }
+    var creditLimitInput by remember { mutableStateOf("") }
+    var billingDayInput by remember { mutableStateOf("") }
+    var settlementDayInput by remember { mutableStateOf("") }
+    var plannedAccountIdInput by remember { mutableStateOf<Long?>(null) }
+    var addDialogError by remember { mutableStateOf<String?>(null) }
+
     var editingAccount by remember { mutableStateOf<Account?>(null) }
     var editNameDraft by remember { mutableStateOf("") }
     var editShortDraft by remember { mutableStateOf("") }
+    var editLimitDraft by remember { mutableStateOf("") }
+    var editBillingDayDraft by remember { mutableStateOf("") }
+    var editSettlementDayDraft by remember { mutableStateOf("") }
+    var editPlannedAccountIdDraft by remember { mutableStateOf<Long?>(null) }
+    var editDialogError by remember { mutableStateOf<String?>(null) }
+
     var pendingDeactivateAccount by remember { mutableStateOf<Account?>(null) }
 
     Column(
@@ -645,9 +677,25 @@ private fun ManageAccountsScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = TextMuted
                                     )
+                                    if (account.isCreditCard) {
+                                        Text(
+                                            text = "Card",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = AccentBlueText
+                                        )
+                                    }
+                                }
+                                val accountSummaryLine = if (account.isCreditCard) {
+                                    val limitText = formatCurrency(account.creditLimit ?: BigDecimal.ZERO, currency)
+                                    val planSuffix = account.plannedSettlementAccountId?.let { id ->
+                                        activeFundingAccounts.firstOrNull { it.id == id }?.let { " · Plan ${it.shortName}" }
+                                    }.orEmpty()
+                                    "Used ${formatCurrency(account.balance, currency)} / $limitText · Bill ${account.billingDay ?: 1} · Due ${account.settlementDay ?: 1}$planSuffix"
+                                } else {
+                                    formatCurrency(account.balance, currency)
                                 }
                                 Text(
-                                    text = formatCurrency(account.balance, currency),
+                                    text = accountSummaryLine,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextMuted
                                 )
@@ -725,6 +773,11 @@ private fun ManageAccountsScreen(
                                 editingAccount = account
                                 editNameDraft = account.name
                                 editShortDraft = account.shortName
+                                editLimitDraft = account.creditLimit?.stripTrailingZeros()?.toPlainString().orEmpty()
+                                editBillingDayDraft = account.billingDay?.toString().orEmpty()
+                                editSettlementDayDraft = account.settlementDay?.toString().orEmpty()
+                                editPlannedAccountIdDraft = account.plannedSettlementAccountId
+                                editDialogError = null
                             },
                             modifier = Modifier.size(44.dp)
                         ) {
@@ -734,15 +787,16 @@ private fun ManageAccountsScreen(
                                 tint = TextMuted
                             )
                         }
+                        val canDeactivate = account.isCreditCard || activeFundingAccounts.size > 1
                         IconButton(
                             onClick = { pendingDeactivateAccount = account },
-                            enabled = activeRegularAccounts.size > 1,
+                            enabled = canDeactivate,
                             modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.PauseCircleOutline,
                                 contentDescription = "Deactivate account",
-                                tint = if (activeRegularAccounts.size > 1) TextMuted else TextMuted.copy(alpha = 0.3f)
+                                tint = if (canDeactivate) TextMuted else TextMuted.copy(alpha = 0.3f)
                             )
                         }
                         IconButton(
@@ -817,8 +871,14 @@ private fun ManageAccountsScreen(
         // Button below active accounts opening dialog to add a new account
         Button(
             onClick = {
+                addAsCreditCard = false
                 nameInput = ""
                 shortNameInput = ""
+                creditLimitInput = ""
+                billingDayInput = ""
+                settlementDayInput = ""
+                plannedAccountIdInput = activeFundingAccounts.firstOrNull()?.id
+                addDialogError = null
                 showAddDialog = true
             },
             modifier = Modifier
@@ -891,7 +951,11 @@ private fun ManageAccountsScreen(
                                         )
                                     }
                                     Text(
-                                        text = "${formatCurrency(account.balance, currency)} · Inactive",
+                                        text = if (account.isCreditCard) {
+                                            "Card · Used ${formatCurrency(account.balance, currency)} · Inactive"
+                                        } else {
+                                            "${formatCurrency(account.balance, currency)} · Inactive"
+                                        },
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = TextMuted
                                     )
@@ -985,8 +1049,13 @@ private fun ManageAccountsScreen(
                                     tint = Color(0xFFFBBF24),
                                     modifier = Modifier.size(20.dp)
                                 )
+                                val warningText = if (target.isCreditCard) {
+                                    "Unsettled balance warning: this credit card still has ${formatCurrency(target.balance, currency)} due."
+                                } else {
+                                    "Non-zero balance warning: this account still has ${formatCurrency(target.balance, currency)}."
+                                }
                                 Text(
-                                    text = "Non-zero balance warning: this account still has ${formatCurrency(target.balance, currency)}.",
+                                    text = warningText,
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = TextWhite
                                 )
@@ -1042,72 +1111,118 @@ private fun ManageAccountsScreen(
             onDismissRequest = { showAddDialog = false },
             containerColor = DarkCardSurface,
             title = {
-                Text("Add Wallet / Account", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+                Text(
+                    text = if (addAsCreditCard) "Add Credit Card" else "Add Wallet / Account",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
+                )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = nameInput,
-                        onValueChange = { nameInput = it },
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Wallet vs Credit Card selector
+                    Surface(
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Wallet Name", style = MaterialTheme.typography.bodyMedium) },
-                        placeholder = { Text("e.g. Savings Bank, Cash", style = MaterialTheme.typography.bodyLarge) },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Words,
-                            imeAction = ImeAction.Next
-                        ),
                         shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentBlue,
-                            unfocusedBorderColor = BorderSubtle
-                        )
-                    )
-
-                    OutlinedTextField(
-                        value = shortNameInput,
-                        onValueChange = { if (it.length <= 8) shortNameInput = it.uppercase() },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Short Name / Acronym (optional)", style = MaterialTheme.typography.bodyMedium) },
-                        placeholder = { Text("e.g. SB, CASH", style = MaterialTheme.typography.bodyLarge) },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            capitalization = KeyboardCapitalization.Characters,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = {
-                                focusManager.clearFocus()
-                                if (nameInput.isNotBlank()) {
-                                    onAddAccount(nameInput, shortNameInput)
-                                    showAddDialog = false
+                        color = DarkSurfaceElevated,
+                        border = BorderStroke(1.dp, BorderSubtle)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            listOf(false to "Regular Wallet", true to "Credit Card").forEach { (isCard, label) ->
+                                val selected = addAsCreditCard == isCard
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 44.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (selected) AccentBlueSoft else Color.Transparent)
+                                        .clickable {
+                                            addAsCreditCard = isCard
+                                            addDialogError = null
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) TextWhite else TextMuted
+                                    )
                                 }
                             }
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AccentBlue,
-                            unfocusedBorderColor = BorderSubtle
-                        )
-                    )
-
-                    if (!state.accountError.isNullOrBlank()) {
-                        Text(
-                            text = state.accountError,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = AccentBlueText
-                        )
+                        }
                     }
+
+                    AccountFormFields(
+                        currency = currency,
+                        isCreditCard = addAsCreditCard,
+                        name = nameInput,
+                        onNameChange = {
+                            nameInput = it
+                            addDialogError = null
+                        },
+                        shortName = shortNameInput,
+                        onShortNameChange = {
+                            if (it.length <= 8) shortNameInput = it.uppercase()
+                            addDialogError = null
+                        },
+                        creditLimit = creditLimitInput,
+                        onCreditLimitChange = {
+                            creditLimitInput = MainViewModel.filterDecimalInput(it)
+                            addDialogError = null
+                        },
+                        billingDay = billingDayInput,
+                        onBillingDayChange = {
+                            billingDayInput = it.filter(Char::isDigit).take(2)
+                            addDialogError = null
+                        },
+                        settlementDay = settlementDayInput,
+                        onSettlementDayChange = {
+                            settlementDayInput = it.filter(Char::isDigit).take(2)
+                            addDialogError = null
+                        },
+                        plannedAccountId = plannedAccountIdInput,
+                        onPlannedAccountIdChange = { plannedAccountIdInput = it },
+                        fundingAccounts = activeFundingAccounts,
+                        errorMessage = addDialogError ?: state.accountError
+                    )
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         focusManager.clearFocus()
-                        onAddAccount(nameInput, shortNameInput)
-                        if (nameInput.isNotBlank()) {
+                        val err = validateAccountFormInputs(
+                            name = nameInput,
+                            shortName = shortNameInput,
+                            isCreditCard = addAsCreditCard,
+                            creditLimit = creditLimitInput,
+                            billingDay = billingDayInput,
+                            settlementDay = settlementDayInput
+                        )
+                        if (err != null) {
+                            addDialogError = err
+                        } else {
+                            if (addAsCreditCard) {
+                                onAddCreditCardAccount(
+                                    nameInput,
+                                    shortNameInput,
+                                    creditLimitInput,
+                                    billingDayInput,
+                                    settlementDayInput,
+                                    plannedAccountIdInput
+                                )
+                            } else {
+                                onAddAccount(nameInput, shortNameInput)
+                            }
                             showAddDialog = false
                         }
                     },
@@ -1115,7 +1230,11 @@ private fun ManageAccountsScreen(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
                 ) {
-                    Text("Add Account", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    Text(
+                        text = if (addAsCreditCard) "Add Card" else "Add Account",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White
+                    )
                 }
             },
             dismissButton = {
@@ -1134,27 +1253,51 @@ private fun ManageAccountsScreen(
             onDismissRequest = { editingAccount = null },
             containerColor = DarkCardSurface,
             title = {
-                Text("Edit Wallet #${target.serialNumber}", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+                Text(
+                    text = if (target.isCreditCard) "Edit Card #${target.serialNumber}" else "Edit Wallet #${target.serialNumber}",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
+                )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    OutlinedTextField(
-                        value = editNameDraft,
-                        onValueChange = { editNameDraft = it },
-                        singleLine = true,
-                        label = { Text("Wallet Name", style = MaterialTheme.typography.bodyMedium) },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    OutlinedTextField(
-                        value = editShortDraft,
-                        onValueChange = { if (it.length <= 8) editShortDraft = it.uppercase() },
-                        singleLine = true,
-                        label = { Text("Short Name", style = MaterialTheme.typography.bodyMedium) },
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
-                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters),
-                        shape = RoundedCornerShape(12.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    AccountFormFields(
+                        currency = currency,
+                        isCreditCard = target.isCreditCard,
+                        name = editNameDraft,
+                        onNameChange = {
+                            editNameDraft = it
+                            editDialogError = null
+                        },
+                        shortName = editShortDraft,
+                        onShortNameChange = {
+                            if (it.length <= 8) editShortDraft = it.uppercase()
+                            editDialogError = null
+                        },
+                        creditLimit = editLimitDraft,
+                        onCreditLimitChange = {
+                            editLimitDraft = MainViewModel.filterDecimalInput(it)
+                            editDialogError = null
+                        },
+                        billingDay = editBillingDayDraft,
+                        onBillingDayChange = {
+                            editBillingDayDraft = it.filter(Char::isDigit).take(2)
+                            editDialogError = null
+                        },
+                        settlementDay = editSettlementDayDraft,
+                        onSettlementDayChange = {
+                            editSettlementDayDraft = it.filter(Char::isDigit).take(2)
+                            editDialogError = null
+                        },
+                        plannedAccountId = editPlannedAccountIdDraft,
+                        onPlannedAccountIdChange = { editPlannedAccountIdDraft = it },
+                        fundingAccounts = activeFundingAccounts,
+                        errorMessage = editDialogError ?: state.accountError
                     )
                 }
             },
@@ -1162,8 +1305,33 @@ private fun ManageAccountsScreen(
                 TextButton(
                     modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                     onClick = {
-                        onEditAccount(target.id, editNameDraft, editShortDraft)
-                        editingAccount = null
+                        focusManager.clearFocus()
+                        val err = validateAccountFormInputs(
+                            name = editNameDraft,
+                            shortName = editShortDraft,
+                            isCreditCard = target.isCreditCard,
+                            creditLimit = editLimitDraft,
+                            billingDay = editBillingDayDraft,
+                            settlementDay = editSettlementDayDraft
+                        )
+                        if (err != null) {
+                            editDialogError = err
+                        } else {
+                            if (target.isCreditCard) {
+                                onEditCreditCardAccount(
+                                    target.id,
+                                    editNameDraft,
+                                    editShortDraft,
+                                    editLimitDraft,
+                                    editBillingDayDraft,
+                                    editSettlementDayDraft,
+                                    editPlannedAccountIdDraft
+                                )
+                            } else {
+                                onEditAccount(target.id, editNameDraft, editShortDraft)
+                            }
+                            editingAccount = null
+                        }
                     }
                 ) {
                     Text("Save", style = MaterialTheme.typography.labelLarge, color = AccentBlueText)
@@ -1177,6 +1345,209 @@ private fun ManageAccountsScreen(
                     Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
                 }
             }
+        )
+    }
+}
+
+private fun validateAccountFormInputs(
+    name: String,
+    shortName: String,
+    isCreditCard: Boolean,
+    creditLimit: String,
+    billingDay: String,
+    settlementDay: String
+): String? {
+    val nameResult = InputValidator.validateAccountName(name)
+    if (nameResult is ValidationResult.Invalid) return nameResult.errorMessage
+    val cleanName = (nameResult as ValidationResult.Valid).value
+    val shortResult = InputValidator.normalizeAccountShortName(shortName, cleanName)
+    if (shortResult is ValidationResult.Invalid) return shortResult.errorMessage
+    if (!isCreditCard) return null
+    val limitResult = InputValidator.validateAmount(creditLimit)
+    if (limitResult is ValidationResult.Invalid) {
+        return limitResult.errorMessage.replace("Amount", "Credit limit")
+    }
+    val billingResult = InputValidator.validateDayOfMonth(billingDay, "Billing date")
+    if (billingResult is ValidationResult.Invalid) return billingResult.errorMessage
+    val settlementResult = InputValidator.validateDayOfMonth(settlementDay, "Last settlement date")
+    if (settlementResult is ValidationResult.Invalid) return settlementResult.errorMessage
+    return null
+}
+
+@Composable
+private fun AccountFormFields(
+    currency: String,
+    isCreditCard: Boolean,
+    name: String,
+    onNameChange: (String) -> Unit,
+    shortName: String,
+    onShortNameChange: (String) -> Unit,
+    creditLimit: String,
+    onCreditLimitChange: (String) -> Unit,
+    billingDay: String,
+    onBillingDayChange: (String) -> Unit,
+    settlementDay: String,
+    onSettlementDayChange: (String) -> Unit,
+    plannedAccountId: Long?,
+    onPlannedAccountIdChange: (Long?) -> Unit,
+    fundingAccounts: List<Account>,
+    errorMessage: String?
+) {
+    OutlinedTextField(
+        value = name,
+        onValueChange = onNameChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text(if (isCreditCard) "Card Name" else "Wallet Name", style = MaterialTheme.typography.bodyMedium) },
+        placeholder = { Text(if (isCreditCard) "e.g. HDFC Regalia" else "e.g. Savings Bank, Cash", style = MaterialTheme.typography.bodyLarge) },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.Words,
+            imeAction = ImeAction.Next
+        ),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = AccentBlue,
+            unfocusedBorderColor = BorderSubtle
+        )
+    )
+
+    OutlinedTextField(
+        value = shortName,
+        onValueChange = onShortNameChange,
+        modifier = Modifier.fillMaxWidth(),
+        label = { Text("Short Name / Acronym (optional)", style = MaterialTheme.typography.bodyMedium) },
+        placeholder = { Text(if (isCreditCard) "e.g. REG" else "e.g. SB, CASH", style = MaterialTheme.typography.bodyLarge) },
+        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+        singleLine = true,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.Characters,
+            imeAction = if (isCreditCard) ImeAction.Next else ImeAction.Done
+        ),
+        shape = RoundedCornerShape(12.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            focusedBorderColor = AccentBlue,
+            unfocusedBorderColor = BorderSubtle
+        )
+    )
+
+    if (isCreditCard) {
+        OutlinedTextField(
+            value = creditLimit,
+            onValueChange = onCreditLimitChange,
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Credit Limit ($currency)", style = MaterialTheme.typography.bodyMedium) },
+            placeholder = { Text("e.g. 50000", style = MaterialTheme.typography.bodyLarge) },
+            textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Decimal,
+                imeAction = ImeAction.Next
+            ),
+            shape = RoundedCornerShape(12.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = AccentBlue,
+                unfocusedBorderColor = BorderSubtle
+            )
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = billingDay,
+                onValueChange = onBillingDayChange,
+                modifier = Modifier.weight(1f),
+                label = { Text("Billing Day", style = MaterialTheme.typography.bodyMedium) },
+                placeholder = { Text("1-31", style = MaterialTheme.typography.bodyLarge) },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Next
+                ),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AccentBlue,
+                    unfocusedBorderColor = BorderSubtle
+                )
+            )
+
+            OutlinedTextField(
+                value = settlementDay,
+                onValueChange = onSettlementDayChange,
+                modifier = Modifier.weight(1f),
+                label = { Text("Due Day", style = MaterialTheme.typography.bodyMedium) },
+                placeholder = { Text("1-31", style = MaterialTheme.typography.bodyLarge) },
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Number,
+                    imeAction = ImeAction.Done
+                ),
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = AccentBlue,
+                    unfocusedBorderColor = BorderSubtle
+                )
+            )
+        }
+
+        if (fundingAccounts.isNotEmpty()) {
+            Text(
+                text = "Planned Settlement Account (optional)",
+                style = MaterialTheme.typography.bodyMedium,
+                color = TextMuted
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = plannedAccountId == null,
+                    onClick = { onPlannedAccountIdChange(null) },
+                    label = { Text("None", style = MaterialTheme.typography.bodyMedium) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = AccentBlueSoft,
+                        selectedLabelColor = TextWhite
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = plannedAccountId == null,
+                        borderColor = BorderSubtle,
+                        selectedBorderColor = AccentBlue
+                    )
+                )
+                fundingAccounts.forEach { wallet ->
+                    val selected = plannedAccountId == wallet.id
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onPlannedAccountIdChange(wallet.id) },
+                        label = { Text("#${wallet.serialNumber} ${wallet.shortName}", style = MaterialTheme.typography.bodyMedium) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AccentBlueSoft,
+                            selectedLabelColor = TextWhite
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = BorderSubtle,
+                            selectedBorderColor = AccentBlue
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    if (!errorMessage.isNullOrBlank()) {
+        Text(
+            text = errorMessage,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.error
         )
     }
 }
@@ -1207,8 +1578,13 @@ private fun AccountDetailsHistoryDialog(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    val balanceSubtitle = if (account.isCreditCard) {
+                        "Used ${formatCurrency(account.balance, currency)} / ${formatCurrency(account.creditLimit ?: BigDecimal.ZERO, currency)} · ${if (account.isActive) "Active" else "Inactive"}"
+                    } else {
+                        "${formatCurrency(account.balance, currency)} · ${if (account.isActive) "Active" else "Inactive"}"
+                    }
                     Text(
-                        text = "${formatCurrency(account.balance, currency)} · ${if (account.isActive) "Active" else "Inactive"}",
+                        text = balanceSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (account.isActive) AccentBlueText else TextMuted
                     )
@@ -1261,6 +1637,13 @@ private fun AccountDetailsHistoryDialog(
                                         "Transfer In <- ${tx.accountShortName}"
                                     }
                                 }
+                                TransactionType.CREDIT_CARD_SETTLEMENT -> {
+                                    if (tx.targetAccountId == account.id) {
+                                        "Bill Paid <- ${tx.accountShortName}"
+                                    } else {
+                                        "Card Bill -> ${tx.targetAccountShortName ?: "?"}"
+                                    }
+                                }
                                 TransactionType.DEBT_REPAYMENT,
                                 TransactionType.DEBT_LENDING,
                                 TransactionType.DEBT_COLLECTION -> tx.tagOrSource ?: "Debt"
@@ -1270,7 +1653,9 @@ private fun AccountDetailsHistoryDialog(
                                 TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
                                     "+${formatCurrency(tx.amount, currency)}"
                                 TransactionType.EXPENSE -> formatCurrency(tx.amount, currency)
-                                TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING ->
+                                TransactionType.DEBT_REPAYMENT,
+                                TransactionType.DEBT_LENDING,
+                                TransactionType.CREDIT_CARD_SETTLEMENT ->
                                     "-${formatCurrency(tx.amount, currency)}"
                                 TransactionType.TRANSFER -> if (tx.accountId == account.id) {
                                     "-${formatCurrency(tx.amount, currency)}"
@@ -1281,7 +1666,9 @@ private fun AccountDetailsHistoryDialog(
                             val amountColor = when {
                                 tx.type == TransactionType.INCOME -> IncomeGreen
                                 tx.type == TransactionType.TRANSFER && tx.accountId != account.id -> IncomeGreen
-                                tx.type == TransactionType.DEBT_REPAYMENT ||
+                                tx.type == TransactionType.CREDIT_CARD_SETTLEMENT && tx.targetAccountId == account.id -> IncomeGreen
+                                tx.type == TransactionType.CREDIT_CARD_SETTLEMENT ||
+                                    tx.type == TransactionType.DEBT_REPAYMENT ||
                                     tx.type == TransactionType.DEBT_LENDING ||
                                     tx.type == TransactionType.DEBT_COLLECTION -> AccentBlueText
                                 else -> TextWhite
@@ -1505,8 +1892,11 @@ private fun SecurityScreen(
         }
 
         // Fingerprint Unlock Card
+        val canToggleFingerprint = state.isPinEnabled && (isBiometricAvailable || state.isBiometricEnabled)
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (state.isPinEnabled) 1f else 0.65f),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
             border = BorderStroke(1.dp, BorderSubtle),
@@ -1527,10 +1917,10 @@ private fun SecurityScreen(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = if (isBiometricAvailable) {
-                            "Use your device fingerprint sensor to unlock the app"
-                        } else {
-                            "No biometric/fingerprint hardware enrolled on this device"
+                        text = when {
+                            !state.isPinEnabled -> "Set a 4-digit PIN first to enable fingerprint unlock"
+                            isBiometricAvailable -> "Use your device fingerprint sensor to unlock the app"
+                            else -> "No biometric/fingerprint hardware enrolled on this device"
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextMuted
@@ -1538,14 +1928,16 @@ private fun SecurityScreen(
                 }
                 Spacer(modifier = Modifier.width(12.dp))
                 Switch(
-                    checked = state.isBiometricEnabled,
+                    checked = state.isBiometricEnabled && state.isPinEnabled,
                     onCheckedChange = onRequestBiometricToggle,
-                    enabled = isBiometricAvailable || state.isBiometricEnabled,
+                    enabled = canToggleFingerprint,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Color.White,
                         checkedTrackColor = AccentBlue,
                         uncheckedThumbColor = TextMuted,
-                        uncheckedTrackColor = DarkSurfaceElevated
+                        uncheckedTrackColor = DarkSurfaceElevated,
+                        disabledUncheckedThumbColor = TextMuted.copy(alpha = 0.5f),
+                        disabledUncheckedTrackColor = DarkSurfaceElevated.copy(alpha = 0.5f)
                     )
                 )
             }
@@ -1575,22 +1967,12 @@ private fun SecurityScreen(
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextMuted
                 )
-                Button(
-                    onClick = {
+                HoldToConfirmDeleteButton(
+                    onConfirmed = {
                         deleteConfirmationInput = ""
                         showDeleteAllDialog = true
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF7F1D1D),
-                        contentColor = Color.White
-                    )
-                ) {
-                    Text("Delete All Data", style = MaterialTheme.typography.labelLarge)
-                }
+                    }
+                )
             }
         }
     }
@@ -1713,6 +2095,67 @@ private fun SecurityScreen(
     }
 }
 
+@Composable
+private fun HoldToConfirmDeleteButton(
+    onConfirmed: () -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    var isHolding by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(0f) }
+
+    LaunchedEffect(isHolding) {
+        if (isHolding) {
+            progress.snapTo(0f)
+            val result = progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 1000, easing = LinearEasing)
+            )
+            if (result.endReason == AnimationEndReason.Finished) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                isHolding = false
+                progress.snapTo(0f)
+                onConfirmed()
+            }
+        } else if (progress.value > 0f) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = 160, easing = LinearEasing)
+            )
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF7F1D1D))
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onPress = {
+                        isHolding = true
+                        tryAwaitRelease()
+                        isHolding = false
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .fillMaxHeight()
+                .fillMaxWidth(progress.value.coerceIn(0f, 1f))
+                .background(Color(0xFFEF4444))
+        )
+        Text(
+            text = if (isHolding) "Hold to Confirm..." else "Hold to Delete All Data",
+            style = MaterialTheme.typography.labelLarge,
+            color = Color.White
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun RecurringTransactionsScreen(
@@ -1725,10 +2168,19 @@ private fun RecurringTransactionsScreen(
 ) {
     val focusManager = LocalFocusManager.current
     val currency = state.userSettings.currencySymbol
-    val accounts = state.activeRegularAccounts.ifEmpty { listOf(state.activeAccount) }
 
     var selectedType by remember { mutableStateOf(TransactionType.EXPENSE) }
+    val accounts = if (selectedType == TransactionType.INCOME) {
+        state.activeFundingAccounts
+    } else {
+        state.activeRegularAccounts.ifEmpty { listOf(state.activeAccount) }
+    }
     var selectedAccountId by remember(state.activeAccount.id) { mutableLongStateOf(state.activeAccount.id) }
+    LaunchedEffect(selectedType, accounts) {
+        if (accounts.isNotEmpty() && accounts.none { it.id == selectedAccountId }) {
+            selectedAccountId = accounts.first().id
+        }
+    }
     var titleInput by remember { mutableStateOf("") }
     var amountInput by remember { mutableStateOf("") }
     var selectedInterval by remember { mutableStateOf(RecurrenceInterval.MONTHLY) }

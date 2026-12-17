@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -30,6 +31,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SwapHoriz
@@ -89,15 +91,21 @@ import com.expensetracker.app.ui.theme.DarkSurfaceElevated
 import com.expensetracker.app.ui.theme.IncomeGreen
 import com.expensetracker.app.ui.theme.TextMuted
 import com.expensetracker.app.ui.theme.TextWhite
+import com.expensetracker.core.analytics.CreditCardScheduleEvaluator
 import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.Transaction
 import com.expensetracker.core.model.TransactionType
+import com.expensetracker.core.validation.InputValidator
+import com.expensetracker.core.validation.ValidationResult
 import kotlinx.coroutines.flow.distinctUntilChanged
+import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 
 private val SHORT_DATE_FMT = DateTimeFormatter.ofPattern("MMM d", Locale.ENGLISH)
@@ -113,6 +121,8 @@ fun MoneyPage(
     onSubmitIncomeToAccount: (Long, () -> Unit) -> Unit,
     // Wallet transfer callbacks
     onTransferBetweenWallets: (Long, Long, String, String?, () -> Unit) -> Unit,
+    onSetCreditCardPlannedAccount: (Long, Long?) -> Unit,
+    onSettleCreditCard: (Long, Long, String, String) -> Unit,
     onClearMoneyError: () -> Unit,
     onOpenDebtManagement: () -> Unit,
     onShowMessage: (String) -> Unit,
@@ -126,7 +136,8 @@ fun MoneyPage(
     modifier: Modifier = Modifier
 ) {
     val currency = state.userSettings.currencySymbol
-    val accounts = state.activeRegularAccounts.ifEmpty { listOf(state.activeAccount) }
+    val accounts = state.activeFundingAccounts
+    val creditCards = state.activeCreditCards
     var showAllWallets by remember { mutableStateOf(false) }
     val visibleAccounts = if (showAllWallets || accounts.size <= 3) {
         accounts
@@ -135,6 +146,8 @@ fun MoneyPage(
     }
     var selectedWalletForIncome by remember { mutableStateOf<Account?>(null) }
     var showTransferDialog by remember { mutableStateOf(false) }
+    var selectedCardForPlan by remember { mutableStateOf<Account?>(null) }
+    var selectedCardForSettle by remember { mutableStateOf<Account?>(null) }
     var pendingDelete by remember { mutableStateOf<Transaction?>(null) }
     var showCustomDatePicker by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -198,6 +211,14 @@ fun MoneyPage(
                     }
                 }
 
+                if (visibleAccounts.isEmpty()) {
+                    Text(
+                        text = "No active regular wallets. Reactivate or add one in Profile -> Manage Accounts.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+                }
+
                 visibleAccounts.forEach { account ->
                     WalletProfileCard(
                         account = account,
@@ -220,6 +241,37 @@ fun MoneyPage(
                             text = if (showAllWallets) "Show Less" else "See All (${accounts.size})",
                             style = MaterialTheme.typography.labelLarge,
                             color = AccentBlueText
+                        )
+                    }
+                }
+
+                // Credit Cards section (Limit, billing/settlement cycle, readiness plan, settle)
+                if (creditCards.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Credit Cards",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextWhite
+                    )
+                    val totalWalletBalance = accounts.fold(BigDecimal.ZERO) { acc, wallet ->
+                        acc.add(wallet.balance)
+                    }
+                    val today = remember { LocalDate.now() }
+                    creditCards.forEach { card ->
+                        CreditCardSummaryCard(
+                            card = card,
+                            fundingAccounts = accounts,
+                            totalWalletBalance = totalWalletBalance,
+                            currencySymbol = currency,
+                            today = today,
+                            onPlanClick = { selectedCardForPlan = card },
+                            onSettleClick = {
+                                if (accounts.isEmpty()) {
+                                    onShowMessage("Add or activate a regular wallet to settle this card")
+                                } else {
+                                    selectedCardForSettle = card
+                                }
+                            }
                         )
                     }
                 }
@@ -560,9 +612,45 @@ fun MoneyPage(
         }
     }
 
+    selectedCardForPlan?.let { cardRef ->
+        val latestCard = creditCards.firstOrNull { it.id == cardRef.id } ?: cardRef
+        CreditCardSettlementPlanDialog(
+            card = latestCard,
+            fundingAccounts = accounts,
+            currency = currency,
+            onSelectPlannedAccount = { plannedId ->
+                onSetCreditCardPlannedAccount(latestCard.id, plannedId)
+            },
+            onOpenSettle = {
+                selectedCardForPlan = null
+                if (accounts.isEmpty()) {
+                    onShowMessage("Add or activate a regular wallet to settle this card")
+                } else {
+                    selectedCardForSettle = latestCard
+                }
+            },
+            onDismiss = { selectedCardForPlan = null }
+        )
+    }
+
+    selectedCardForSettle?.let { cardRef ->
+        val latestCard = creditCards.firstOrNull { it.id == cardRef.id } ?: cardRef
+        SettleCreditCardDialog(
+            card = latestCard,
+            fundingAccounts = accounts,
+            currency = currency,
+            onDismiss = { selectedCardForSettle = null },
+            onConfirm = { fromAccountId, rawAmount, rawNote ->
+                onSettleCreditCard(latestCard.id, fromAccountId, rawAmount, rawNote)
+                selectedCardForSettle = null
+            }
+        )
+    }
+
     pendingDelete?.let { tx ->
         val label = when (tx.type) {
             TransactionType.TRANSFER -> "Transfer (${tx.tagOrSource.orEmpty()})"
+            TransactionType.CREDIT_CARD_SETTLEMENT -> "Card Bill (${tx.accountShortName} -> ${tx.targetAccountShortName ?: "?"})"
             TransactionType.DEBT_REPAYMENT,
             TransactionType.DEBT_LENDING,
             TransactionType.DEBT_COLLECTION -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Debt Entry"
@@ -1063,11 +1151,12 @@ private fun TransactionTableRow(
     onDeleteClick: () -> Unit
 ) {
     val isTransfer = transaction.type == TransactionType.TRANSFER
+    val isCardSettlement = transaction.type == TransactionType.CREDIT_CARD_SETTLEMENT
     val isDebtFlow = transaction.type == TransactionType.DEBT_REPAYMENT ||
         transaction.type == TransactionType.DEBT_LENDING ||
         transaction.type == TransactionType.DEBT_COLLECTION
 
-    val serialLabel = if (isTransfer) {
+    val serialLabel = if (isTransfer || isCardSettlement) {
         "${transaction.accountSerialNumber}→${transaction.targetAccountSerialNumber ?: "?"}"
     } else {
         transaction.accountSerialNumber.toString()
@@ -1077,6 +1166,10 @@ private fun TransactionTableRow(
         TransactionType.TRANSFER -> {
             val route = "${transaction.accountShortName} → ${transaction.targetAccountShortName ?: "?"}"
             "Transfer · $route"
+        }
+        TransactionType.CREDIT_CARD_SETTLEMENT -> {
+            val route = "${transaction.accountShortName} → ${transaction.targetAccountShortName ?: "?"}"
+            "Card Bill · $route"
         }
         TransactionType.DEBT_REPAYMENT,
         TransactionType.DEBT_LENDING,
@@ -1088,7 +1181,7 @@ private fun TransactionTableRow(
         }
     }
 
-    val subtitleDate = if ((isTransfer || isDebtFlow) && !transaction.note.isNullOrBlank()) {
+    val subtitleDate = if ((isTransfer || isCardSettlement || isDebtFlow) && !transaction.note.isNullOrBlank()) {
         "${formatExpandedDate(transaction.createdAt)} · ${transaction.note}"
     } else {
         formatExpandedDate(transaction.createdAt)
@@ -1098,7 +1191,9 @@ private fun TransactionTableRow(
         TransactionType.INCOME -> "+${formatCurrency(transaction.amount, currencySymbol)}"
         TransactionType.EXPENSE -> formatCurrency(transaction.amount, currencySymbol)
         TransactionType.TRANSFER -> "⇄ ${formatCurrency(transaction.amount, currencySymbol)}"
-        TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING ->
+        TransactionType.CREDIT_CARD_SETTLEMENT,
+        TransactionType.DEBT_REPAYMENT,
+        TransactionType.DEBT_LENDING ->
             "-${formatCurrency(transaction.amount, currencySymbol)}"
         TransactionType.DEBT_COLLECTION ->
             "+${formatCurrency(transaction.amount, currencySymbol)}"
@@ -1108,6 +1203,7 @@ private fun TransactionTableRow(
         TransactionType.INCOME -> IncomeGreen
         TransactionType.EXPENSE -> TextWhite
         TransactionType.TRANSFER,
+        TransactionType.CREDIT_CARD_SETTLEMENT,
         TransactionType.DEBT_REPAYMENT,
         TransactionType.DEBT_LENDING,
         TransactionType.DEBT_COLLECTION -> AccentBlueText
@@ -1126,7 +1222,7 @@ private fun TransactionTableRow(
             modifier = Modifier
                 .defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (isTransfer) AccentBlueSoft else DarkCardSurface)
+                .background(if (isTransfer || isCardSettlement) AccentBlueSoft else DarkCardSurface)
                 .border(1.dp, BorderSubtle, RoundedCornerShape(10.dp))
                 .padding(horizontal = 6.dp, vertical = 4.dp),
             contentAlignment = Alignment.Center
@@ -1134,7 +1230,7 @@ private fun TransactionTableRow(
             Text(
                 text = serialLabel,
                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                color = if (isTransfer) AccentBlueText else TextMuted
+                color = if (isTransfer || isCardSettlement) AccentBlueText else TextMuted
             )
         }
 
@@ -1177,4 +1273,608 @@ private fun TransactionTableRow(
             )
         }
     }
+}
+
+@Composable
+private fun CreditCardSummaryCard(
+    card: Account,
+    fundingAccounts: List<Account>,
+    totalWalletBalance: BigDecimal,
+    currencySymbol: String,
+    today: LocalDate,
+    onPlanClick: () -> Unit,
+    onSettleClick: () -> Unit
+) {
+    val limit = card.creditLimit ?: BigDecimal.ZERO
+    val used = card.balance.coerceAtLeast(BigDecimal.ZERO)
+    val available = card.availableCredit ?: BigDecimal.ZERO
+    val utilization = if (limit > BigDecimal.ZERO) {
+        used.divide(limit, 4, RoundingMode.HALF_UP).toFloat().coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val billingDay = card.billingDay ?: 1
+    val settlementDay = card.settlementDay ?: 1
+    val cycleDates = remember(billingDay, settlementDay, today) {
+        CreditCardScheduleEvaluator.resolveCycleDates(billingDay, settlementDay, today)
+    }
+    val daysUntilDue = ChronoUnit.DAYS.between(today, cycleDates.settlementDate).toInt()
+    val plannedAccount = card.plannedSettlementAccountId?.let { id ->
+        fundingAccounts.firstOrNull { it.id == id }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onPlanClick),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+        border = BorderStroke(1.dp, BorderSubtle),
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Header row: Serial # badge, Name + ShortName, Used / Limit
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(AccentBlueSoft)
+                            .border(1.dp, BorderSubtle, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = card.serialNumber.toString(),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = AccentBlueText
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = card.name,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = TextWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = card.shortName,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted
+                            )
+                        }
+                        Text(
+                            text = "Avl ${formatCurrency(available, currencySymbol)} of ${formatCurrency(limit, currencySymbol)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted
+                        )
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = formatCurrency(used, currencySymbol),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (used > BigDecimal.ZERO) TextWhite else IncomeGreen
+                    )
+                    Text(
+                        text = "Used",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+                }
+            }
+
+            // Credit utilization bar
+            LinearProgressIndicator(
+                progress = { utilization },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp)),
+                color = if (utilization >= 0.85f) MaterialTheme.colorScheme.error else AccentBlue,
+                trackColor = DarkSurfaceElevated
+            )
+
+            // Billing & Settlement date + 3/2/1 day urgency badge
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bill ${cycleDates.billingDate.format(SHORT_DATE_FMT)} · Due ${cycleDates.settlementDate.format(SHORT_DATE_FMT)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+                if (used > BigDecimal.ZERO && daysUntilDue in 0..3) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (daysUntilDue <= 1) {
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+                        } else {
+                            AccentBlueSoft
+                        }
+                    ) {
+                        val badgeLabel = when (daysUntilDue) {
+                            0 -> "Due today"
+                            1 -> "Due tomorrow"
+                            else -> "Due in $daysUntilDue days"
+                        }
+                        Text(
+                            text = badgeLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (daysUntilDue <= 1) MaterialTheme.colorScheme.error else AccentBlueText,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            // Settlement plan readiness summary
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = DarkSurfaceElevated,
+                border = BorderStroke(1.dp, BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val (planText, planColor) = when {
+                    used <= BigDecimal.ZERO && plannedAccount != null ->
+                        "Plan: ${plannedAccount.name} · No balance due" to IncomeGreen
+                    used <= BigDecimal.ZERO ->
+                        "No unsettled balance · Tap Plan to link wallet" to TextMuted
+                    plannedAccount != null -> {
+                        val diff = plannedAccount.balance.subtract(used)
+                        if (diff >= BigDecimal.ZERO) {
+                            "Plan (${plannedAccount.shortName}): Ready · ${formatCurrency(plannedAccount.balance, currencySymbol)} avail" to IncomeGreen
+                        } else {
+                            val shortfall = diff.abs()
+                            "Plan (${plannedAccount.shortName}): Short by ${formatCurrency(shortfall, currencySymbol)}" to MaterialTheme.colorScheme.error
+                        }
+                    }
+                    else -> {
+                        if (totalWalletBalance >= used) {
+                            "Plan unassigned · Wallets hold ${formatCurrency(totalWalletBalance, currencySymbol)}" to AccentBlueText
+                        } else {
+                            val shortfall = used.subtract(totalWalletBalance)
+                            "Plan unassigned · Short ${formatCurrency(shortfall, currencySymbol)} across wallets" to MaterialTheme.colorScheme.error
+                        }
+                    }
+                }
+                Text(
+                    text = planText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = planColor,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
+
+            // Actions: Settlement Plan & Settle
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                TextButton(
+                    onClick = onPlanClick,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Text("Settlement Plan", style = MaterialTheme.typography.labelLarge, color = AccentBlueText)
+                }
+                Button(
+                    onClick = onSettleClick,
+                    enabled = used > BigDecimal.ZERO,
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = AccentBlue,
+                        contentColor = TextWhite,
+                        disabledContainerColor = DarkSurfaceElevated,
+                        disabledContentColor = TextMuted
+                    )
+                ) {
+                    Text(
+                        text = if (used > BigDecimal.ZERO) "Settle" else "Settled",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CreditCardSettlementPlanDialog(
+    card: Account,
+    fundingAccounts: List<Account>,
+    currency: String,
+    onSelectPlannedAccount: (Long?) -> Unit,
+    onOpenSettle: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val used = card.balance.coerceAtLeast(BigDecimal.ZERO)
+    val limit = card.creditLimit ?: BigDecimal.ZERO
+    val today = remember { LocalDate.now() }
+    val cycleDates = remember(card.billingDay, card.settlementDay, today) {
+        CreditCardScheduleEvaluator.resolveCycleDates(
+            billingDay = card.billingDay ?: 1,
+            settlementDay = card.settlementDay ?: 1,
+            today = today
+        )
+    }
+    val totalFundingBalance = fundingAccounts.fold(BigDecimal.ZERO) { acc, wallet ->
+        acc.add(wallet.balance)
+    }
+    val plannedAccount = card.plannedSettlementAccountId?.let { id ->
+        fundingAccounts.firstOrNull { it.id == id }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkCardSurface,
+        title = {
+            Text("${card.name} · Settlement Plan", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = DarkSurfaceElevated,
+                    border = BorderStroke(1.dp, BorderSubtle),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Unsettled: ${formatCurrency(used, currency)} of ${formatCurrency(limit, currency)}",
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = TextWhite
+                        )
+                        Text(
+                            text = "Available Credit: ${formatCurrency(card.availableCredit ?: BigDecimal.ZERO, currency)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted
+                        )
+                        Text(
+                            text = "Billing: ${cycleDates.billingDate.format(SHORT_DATE_FMT)} · Settlement Due: ${cycleDates.settlementDate.format(SHORT_DATE_FMT)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AccentBlueText
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Planned Settlement Account",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = TextWhite
+                )
+
+                if (fundingAccounts.isEmpty()) {
+                    Text(
+                        text = "No active regular wallets available. Create or reactivate one in Profile -> Manage Accounts.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = TextMuted
+                    )
+                } else {
+                    fundingAccounts.forEach { wallet ->
+                        val isPlanned = wallet.id == card.plannedSettlementAccountId
+                        val canCover = wallet.balance >= used
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable {
+                                    onSelectPlannedAccount(if (isPlanned) null else wallet.id)
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isPlanned) AccentBlueSoft else DarkSurfaceElevated,
+                            border = BorderStroke(1.dp, if (isPlanned) AccentBlue else BorderSubtle)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "#${wallet.serialNumber} ${wallet.name}",
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = TextWhite
+                                    )
+                                    val coverageText = when {
+                                        used <= BigDecimal.ZERO -> "Balance ${formatCurrency(wallet.balance, currency)}"
+                                        canCover -> "Covers 100% (leftover ${formatCurrency(wallet.balance.subtract(used), currency)})"
+                                        else -> "Short by ${formatCurrency(used.subtract(wallet.balance), currency)}"
+                                    }
+                                    Text(
+                                        text = coverageText,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = when {
+                                            used <= BigDecimal.ZERO -> TextMuted
+                                            canCover -> IncomeGreen
+                                            else -> TextMuted
+                                        }
+                                    )
+                                }
+                                Text(
+                                    text = if (isPlanned) "Planned" else formatCurrency(wallet.balance, currency),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isPlanned) AccentBlueText else TextWhite
+                                )
+                            }
+                        }
+                    }
+
+                    if (used > BigDecimal.ZERO) {
+                        val combinedDiff = totalFundingBalance.subtract(used)
+                        Text(
+                            text = if (plannedAccount != null && plannedAccount.balance >= used) {
+                                "Ready: ${plannedAccount.name} can fully settle this bill."
+                            } else if (combinedDiff >= BigDecimal.ZERO) {
+                                "Combined wallets hold ${formatCurrency(totalFundingBalance, currency)} — enough to settle in full."
+                            } else {
+                                "Total wallets hold ${formatCurrency(totalFundingBalance, currency)} (overall shortfall ${formatCurrency(combinedDiff.abs(), currency)})."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (combinedDiff >= BigDecimal.ZERO) IncomeGreen else MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onOpenSettle,
+                enabled = used > BigDecimal.ZERO && fundingAccounts.isNotEmpty(),
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentBlue,
+                    contentColor = TextWhite
+                )
+            ) {
+                Text("Settle Now", style = MaterialTheme.typography.labelLarge)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+            ) {
+                Text("Close", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+            }
+        }
+    )
+}
+
+@Composable
+private fun SettleCreditCardDialog(
+    card: Account,
+    fundingAccounts: List<Account>,
+    currency: String,
+    onDismiss: () -> Unit,
+    onConfirm: (fromAccountId: Long, rawAmount: String, rawNote: String) -> Unit
+) {
+    val used = card.balance.coerceAtLeast(BigDecimal.ZERO)
+    val initialWalletId = card.plannedSettlementAccountId
+        ?.takeIf { id -> fundingAccounts.any { it.id == id } }
+        ?: fundingAccounts.firstOrNull()?.id
+        ?: 0L
+    var selectedFromId by remember(card.id) { mutableLongStateOf(initialWalletId) }
+    var amountInput by remember(card.id) { mutableStateOf(used.stripTrailingZeros().toPlainString()) }
+    var noteInput by remember(card.id) { mutableStateOf("") }
+    var localError by remember(card.id) { mutableStateOf<String?>(null) }
+
+    val selectedWallet = fundingAccounts.firstOrNull { it.id == selectedFromId }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = DarkCardSurface,
+        title = {
+            Text("Settle ${card.name}", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Outstanding balance: ${formatCurrency(used, currency)}",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = AccentBlueText
+                )
+
+                Text(
+                    text = "Pay From Wallet",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    fundingAccounts.forEach { wallet ->
+                        val isSelected = wallet.id == selectedFromId
+                        Surface(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    selectedFromId = wallet.id
+                                    localError = null
+                                },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isSelected) AccentBlueSoft else Color.Transparent,
+                            border = BorderStroke(1.dp, if (isSelected) AccentBlue else BorderSubtle)
+                        ) {
+                            Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                                Text(
+                                    text = "#${wallet.serialNumber} ${wallet.shortName}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (isSelected) AccentBlueText else TextWhite
+                                )
+                                Text(
+                                    text = formatCurrency(wallet.balance, currency),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = amountInput,
+                    onValueChange = {
+                        amountInput = MainViewModel.filterDecimalInput(it)
+                        localError = null
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Settlement Amount ($currency)", style = MaterialTheme.typography.bodyMedium) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Next
+                    ),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = BorderSubtle
+                    )
+                )
+
+                if (used > BigDecimal.ZERO) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val half = used.divide(BigDecimal("2"), 2, RoundingMode.HALF_UP)
+                        listOf("Full" to used, "50%" to half).forEach { (label, presetAmt) ->
+                            FilterChip(
+                                selected = false,
+                                onClick = {
+                                    amountInput = presetAmt.stripTrailingZeros().toPlainString()
+                                    localError = null
+                                },
+                                label = { Text(label, style = MaterialTheme.typography.labelLarge) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = DarkSurfaceElevated,
+                                    labelColor = AccentBlueText
+                                ),
+                                border = BorderStroke(1.dp, BorderSubtle)
+                            )
+                        }
+                    }
+                }
+
+                OutlinedTextField(
+                    value = noteInput,
+                    onValueChange = { noteInput = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("Note (optional)", style = MaterialTheme.typography.bodyMedium) },
+                    placeholder = { Text("Monthly statement bill", style = MaterialTheme.typography.bodyLarge) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = AccentBlue,
+                        unfocusedBorderColor = BorderSubtle
+                    )
+                )
+
+                if (selectedWallet != null) {
+                    val parsed = amountInput.toBigDecimalOrNull()
+                    if (parsed != null && parsed > BigDecimal.ZERO) {
+                        val afterPay = selectedWallet.balance.subtract(parsed)
+                        Text(
+                            text = "${selectedWallet.name} after bill: ${formatCurrency(afterPay, currency)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (afterPay < BigDecimal.ZERO) MaterialTheme.colorScheme.error else TextMuted
+                        )
+                    }
+                }
+
+                localError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val amountValidation = InputValidator.validateAmount(amountInput)
+                    if (amountValidation is ValidationResult.Invalid) {
+                        localError = amountValidation.errorMessage
+                        return@Button
+                    }
+                    val amount = (amountValidation as ValidationResult.Valid).value
+                    if (amount > used) {
+                        localError = "Amount exceeds unsettled balance (${formatCurrency(used, currency)})"
+                        return@Button
+                    }
+                    val wallet = selectedWallet
+                    if (wallet == null) {
+                        localError = "Select a wallet to pay from"
+                        return@Button
+                    }
+                    onConfirm(wallet.id, amountInput, noteInput)
+                },
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = AccentBlue,
+                    contentColor = TextWhite
+                )
+            ) {
+                Text("Pay Bill", style = MaterialTheme.typography.labelLarge)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+            ) {
+                Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+            }
+        }
+    )
 }
