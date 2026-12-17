@@ -506,20 +506,26 @@ class MainViewModelTest {
         vm.submitIncome(accountId = savingsWallet.id)
         advanceUntilIdle()
 
-        // Add two separate borrowings from the same source "Alex"
+        // Add two separate borrowings from the same source "Alex", depositing into debit wallets
         val borrowDate1 = LocalDate.of(2026, 12, 1)
         val dueDate1 = LocalDate.of(2026, 12, 20)
         val borrowDate2 = LocalDate.of(2026, 12, 5)
-        vm.addDebtBorrowing("Alex", "1000", borrowDate1, dueDate1, "Rent split")
+        vm.addDebtBorrowing("Alex", "1000", borrowDate1, dueDate1, "Rent split", accountId = mainWallet.id)
         advanceUntilIdle()
-        vm.addDebtBorrowing("Alex", "500", borrowDate2, null, "Dinner")
+        vm.addDebtBorrowing("Alex", "500", borrowDate2, null, "Dinner", accountId = savingsWallet.id)
         advanceUntilIdle()
 
         assertEquals(2, vm.uiState.value.debtBorrowings.size)
         assertEquals(BigDecimal("1500.00"), vm.uiState.value.debtAccount.balance)
+        // Debit wallets received the borrowed funds without inflating income analytics
+        assertEquals(BigDecimal("3000.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
+        assertEquals(BigDecimal("2000.00"), vm.uiState.value.accounts.first { it.id == savingsWallet.id }.balance)
+        assertEquals(BigDecimal("3500.00"), vm.uiState.value.analytics.totalIncome)
 
         val firstBorrowing = vm.uiState.value.debtBorrowings.first { it.amount == BigDecimal("1000.00") }
         val secondBorrowing = vm.uiState.value.debtBorrowings.first { it.amount == BigDecimal("500.00") }
+        assertEquals(mainWallet.id, firstBorrowing.accountId)
+        assertEquals(savingsWallet.id, secondBorrowing.accountId)
 
         // Partial repayment of 400 from Main wallet against first borrowing
         vm.recordDebtRepayment(
@@ -537,7 +543,7 @@ class MainViewModelTest {
         assertEquals(BigDecimal("600.00"), afterPartial.remainingAmount)
         assertEquals(1, afterPartial.repayments.size)
         assertEquals(BigDecimal("1100.00"), vm.uiState.value.debtAccount.balance)
-        assertEquals(BigDecimal("1600.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
+        assertEquals(BigDecimal("2600.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
 
         // Full settlement of remaining 600 on first borrowing from Savings Bank
         vm.recordDebtRepayment(
@@ -555,7 +561,7 @@ class MainViewModelTest {
         assertEquals(2, afterSettle.repayments.size)
         assertFalse(vm.uiState.value.debtBorrowings.first { it.id == secondBorrowing.id }.isSettled)
         assertEquals(BigDecimal("500.00"), vm.uiState.value.debtAccount.balance)
-        assertEquals(BigDecimal("900.00"), vm.uiState.value.accounts.first { it.id == savingsWallet.id }.balance)
+        assertEquals(BigDecimal("1400.00"), vm.uiState.value.accounts.first { it.id == savingsWallet.id }.balance)
 
         // Debt repayments MUST NOT count as ordinary expenses
         assertEquals(BigDecimal("0.00"), vm.uiState.value.analytics.totalExpenses)
@@ -575,7 +581,7 @@ class MainViewModelTest {
         )
         advanceUntilIdle()
 
-        assertEquals(BigDecimal("1300.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
+        assertEquals(BigDecimal("2300.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
         assertEquals(BigDecimal("500.00"), vm.uiState.value.totalBorrowedOutstanding)
         assertEquals(BigDecimal("300.00"), vm.uiState.value.totalLentOutstanding)
 
@@ -597,7 +603,7 @@ class MainViewModelTest {
         advanceUntilIdle()
 
         assertTrue(vm.uiState.value.debtBorrowings.first { it.id == lentEntry.id }.isSettled)
-        assertEquals(BigDecimal("1200.00"), vm.uiState.value.accounts.first { it.id == savingsWallet.id }.balance)
+        assertEquals(BigDecimal("1700.00"), vm.uiState.value.accounts.first { it.id == savingsWallet.id }.balance)
         assertEquals(BigDecimal("0.00"), vm.uiState.value.totalLentOutstanding)
         assertEquals(BigDecimal("0.00"), vm.uiState.value.analytics.totalExpenses)
 
@@ -847,6 +853,60 @@ class MainViewModelTest {
         assertFalse(vm.uiState.value.isBiometricEnabled)
     }
 
+    @Test
+    fun `debt borrowing rejects credit card, inactive wallet, and invalid due date, and reverses wallet balance on delete`() = runTest {
+        val repo = FakeExpenseRepository()
+        val vm = MainViewModel(repo, FakeConfigStore(), autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        vm.addAccount("Inactive Wallet", "INW")
+        vm.addCreditCardAccount("HDFC", "HDFC", "10000", "5", "20", plannedSettlementAccountId = 1L)
+        advanceUntilIdle()
+
+        val mainWallet = vm.uiState.value.activeFundingAccounts.first()
+        val inactiveWallet = vm.uiState.value.activeFundingAccounts.first { it.name == "Inactive Wallet" }
+        val card = vm.uiState.value.activeCreditCards.first()
+        vm.setAccountActive(inactiveWallet.id, false)
+        advanceUntilIdle()
+
+        val borrowDate = LocalDate.of(2026, 12, 15)
+
+        // Reject credit card
+        vm.addDebtBorrowing("Sam", "500", borrowDate, null, null, DebtDirection.BORROWED, card.id)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.debtBorrowings.isEmpty())
+        assertTrue(vm.uiState.value.debtError?.contains("debit", ignoreCase = true) == true)
+
+        // Reject inactive wallet
+        vm.addDebtBorrowing("Sam", "500", borrowDate, null, null, DebtDirection.BORROWED, inactiveWallet.id)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.debtBorrowings.isEmpty())
+
+        // Reject repayment date earlier than borrow date
+        vm.addDebtBorrowing("Sam", "500", borrowDate, borrowDate.minusDays(1), null, DebtDirection.BORROWED, mainWallet.id)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.debtBorrowings.isEmpty())
+        assertTrue(vm.uiState.value.debtError?.contains("before", ignoreCase = true) == true)
+
+        // Valid borrowing into Main debit wallet
+        vm.addDebtBorrowing("Sam", "750", borrowDate, borrowDate.plusDays(10), "Short loan", DebtDirection.BORROWED, mainWallet.id)
+        advanceUntilIdle()
+        assertEquals(BigDecimal("750.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
+        assertEquals(BigDecimal("750.00"), vm.uiState.value.debtAccount.balance)
+        assertEquals(BigDecimal("0.00"), vm.uiState.value.analytics.totalIncome)
+
+        val depositTx = vm.uiState.value.transactions.first()
+        assertEquals(TransactionType.DEBT_BORROWING, depositTx.type)
+
+        // Deleting the transaction reverses both debit wallet deposit and Debt Account balance
+        vm.deleteTransaction(depositTx)
+        advanceUntilIdle()
+        assertEquals(BigDecimal("0.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
+        assertEquals(BigDecimal("0.00"), vm.uiState.value.debtAccount.balance)
+        assertTrue(vm.uiState.value.debtBorrowings.isEmpty())
+    }
+
     private class FakeConfigStore : LocalConfigStore {
         private var settings = UserSettings()
         private var pin: String? = null
@@ -1069,6 +1129,13 @@ class MainViewModelTest {
         }
 
         override suspend fun deleteTransaction(id: Long): Result<Unit> {
+            debtRepayments.firstOrNull { it.transactionId == id }?.let { rep ->
+                debtRepayments.removeAll { it.id == rep.id }
+            }
+            val linkedIds = debtBorrowings.filter { it.lendingTransactionId == id }.map { it.id }
+            for (bId in linkedIds) {
+                deleteDebtBorrowing(bId)
+            }
             items.removeAll { it.id == id }
             return Result.success(Unit)
         }
@@ -1148,7 +1215,9 @@ class MainViewModelTest {
                         var bal = BigDecimal.ZERO
                         items.forEach { tx ->
                             when (tx.type) {
-                                TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
+                                TransactionType.INCOME,
+                                TransactionType.DEBT_COLLECTION,
+                                TransactionType.DEBT_BORROWING ->
                                     if (tx.accountId == acc.id) bal = bal.add(tx.amount)
                                 TransactionType.EXPENSE,
                                 TransactionType.DEBT_REPAYMENT,
@@ -1377,31 +1446,35 @@ class MainViewModelTest {
             direction: DebtDirection,
             accountId: Long?
         ): Result<DebtBorrowing> {
-            var lendTxId: Long? = null
-            var lendAcc: Account? = null
             val debtAcc = accounts.first { it.isDebt }
-            if (direction == DebtDirection.LENT) {
-                val acc = accounts.first { it.id == accountId && !it.isDebt && it.isActive }
-                lendAcc = acc
-                val tx = Transaction(
-                    id = nextId++,
-                    type = TransactionType.DEBT_LENDING,
-                    amount = amount.setScale(2),
-                    tagOrSource = "Lent · ${sourceName.trim()}",
-                    note = note?.trim()?.takeIf { it.isNotEmpty() },
-                    accountId = acc.id,
-                    accountSerialNumber = acc.serialNumber,
-                    accountName = acc.name,
-                    accountShortName = acc.shortName,
-                    targetAccountId = debtAcc.id,
-                    targetAccountSerialNumber = debtAcc.serialNumber,
-                    targetAccountName = debtAcc.name,
-                    targetAccountShortName = debtAcc.shortName,
-                    createdAt = borrowDate.atTime(12, 0).toInstant(ZoneOffset.UTC)
-                )
-                items.add(0, tx)
-                lendTxId = tx.id
+            val acc = accounts.first { it.id == accountId && !it.isDebt && !it.isCreditCard && it.isActive }
+            val txType = if (direction == DebtDirection.LENT) {
+                TransactionType.DEBT_LENDING
+            } else {
+                TransactionType.DEBT_BORROWING
             }
+            val txTag = if (direction == DebtDirection.LENT) {
+                "Lent · ${sourceName.trim()}"
+            } else {
+                "Borrowed · ${sourceName.trim()}"
+            }
+            val tx = Transaction(
+                id = nextId++,
+                type = txType,
+                amount = amount.setScale(2),
+                tagOrSource = txTag,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                accountId = acc.id,
+                accountSerialNumber = acc.serialNumber,
+                accountName = acc.name,
+                accountShortName = acc.shortName,
+                targetAccountId = debtAcc.id,
+                targetAccountSerialNumber = debtAcc.serialNumber,
+                targetAccountName = debtAcc.name,
+                targetAccountShortName = debtAcc.shortName,
+                createdAt = borrowDate.atTime(12, 0).toInstant(ZoneOffset.UTC)
+            )
+            items.add(0, tx)
             val b = DebtBorrowing(
                 id = nextBorrowingId++,
                 direction = direction,
@@ -1410,11 +1483,11 @@ class MainViewModelTest {
                 borrowDate = borrowDate,
                 dueDate = dueDate,
                 note = note?.trim()?.takeIf { it.isNotEmpty() },
-                accountId = lendAcc?.id,
-                accountSerialNumber = lendAcc?.serialNumber,
-                accountName = lendAcc?.name,
-                accountShortName = lendAcc?.shortName,
-                lendingTransactionId = lendTxId
+                accountId = acc.id,
+                accountSerialNumber = acc.serialNumber,
+                accountName = acc.name,
+                accountShortName = acc.shortName,
+                lendingTransactionId = tx.id
             )
             debtBorrowings.add(0, b)
             return Result.success(b)

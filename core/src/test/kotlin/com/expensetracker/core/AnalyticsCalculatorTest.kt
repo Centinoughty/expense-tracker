@@ -106,6 +106,14 @@ class AnalyticsCalculatorTest {
                 tagOrSource = "Debt · Alex",
                 accountId = 1L,
                 targetAccountId = 2L
+            ),
+            Transaction(
+                id = 4,
+                type = TransactionType.DEBT_BORROWING,
+                amount = BigDecimal("900.00"),
+                tagOrSource = "Borrowed · Alex",
+                accountId = 1L,
+                targetAccountId = 2L
             )
         )
 
