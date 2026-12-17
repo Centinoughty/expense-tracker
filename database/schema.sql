@@ -1,4 +1,4 @@
--- Expense Tracker Local SQLite Schema (expense_tracker.db, v9)
+-- Expense Tracker Local SQLite Schema (expense_tracker.db, v10)
 -- Created automatically on first launch by ExpenseDatabaseHelper.kt
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -25,7 +25,7 @@ VALUES (0, 'Debt Account', 'DEBT', 0, 1, 1, 0, 0);
 
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION', 'CREDIT_CARD_SETTLEMENT')),
+    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION', 'DEBT_BORROWING', 'CREDIT_CARD_SETTLEMENT')),
     amount TEXT NOT NULL,
     tag_or_source TEXT NULL,
     note TEXT NULL,

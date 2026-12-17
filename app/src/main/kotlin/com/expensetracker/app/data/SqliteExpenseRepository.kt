@@ -905,7 +905,7 @@ class SqliteExpenseRepository(
                 when (txType) {
                     TransactionType.EXPENSE -> if (accId == cardAccountId) used = used.add(amt)
                     TransactionType.CREDIT_CARD_SETTLEMENT -> if (targetId == cardAccountId) used = used.subtract(amt)
-                    TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
+                    TransactionType.INCOME, TransactionType.DEBT_COLLECTION, TransactionType.DEBT_BORROWING ->
                         if (accId == cardAccountId) used = used.subtract(amt)
                     TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING ->
                         if (accId == cardAccountId) used = used.add(amt)
@@ -938,7 +938,7 @@ class SqliteExpenseRepository(
                 val accId = cursor.getLong(2)
                 val targetId = if (cursor.isNull(3)) null else cursor.getLong(3)
                 when (type) {
-                    TransactionType.INCOME, TransactionType.DEBT_COLLECTION -> {
+                    TransactionType.INCOME, TransactionType.DEBT_COLLECTION, TransactionType.DEBT_BORROWING -> {
                         if (accId in cardIds) {
                             cardUsedBalances[accId] = (cardUsedBalances[accId] ?: BigDecimal.ZERO).subtract(amount)
                         } else {
@@ -1877,33 +1877,39 @@ class SqliteExpenseRepository(
             db.beginTransaction()
             try {
                 val debtAccount = ensureBuiltInDebtAccountInDb(db)
-                var lendAccount: Account? = null
-                var lendingTxId: Long? = null
-
-                if (direction == DebtDirection.LENT) {
-                    val resolvedAccId = accountId ?: error("Select a wallet or bank account to lend from")
-                    val acc = queryAccountById(db, resolvedAccId) ?: error("Wallet not found")
-                    require(!acc.isDebt && !acc.isCreditCard && acc.isActive) {
-                        "Select an active regular wallet or bank account to lend from"
-                    }
-                    lendAccount = acc
-                    val txCreatedAt = if (borrowDate == LocalDate.now()) {
-                        now
+                val resolvedAccId = accountId ?: error(
+                    if (direction == DebtDirection.LENT) {
+                        "Select a debit wallet or bank account to lend from"
                     } else {
-                        borrowDate.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant()
+                        "Select a debit wallet or bank account to add the borrowed amount into"
                     }
-                    val tx = insertTransactionInDb(
-                        db = db,
-                        type = TransactionType.DEBT_LENDING,
-                        amount = scaledAmount,
-                        tagOrSource = "Lent · $cleanSource",
-                        note = cleanNote,
-                        accountId = acc.id,
-                        targetAccountId = debtAccount.id,
-                        createdAt = txCreatedAt
-                    )
-                    lendingTxId = tx.id
+                )
+                val targetAccount = queryAccountById(db, resolvedAccId) ?: error("Wallet not found")
+                require(!targetAccount.isDebt && !targetAccount.isCreditCard && targetAccount.isActive) {
+                    "Select an active debit wallet or bank account"
                 }
+
+                val txCreatedAt = if (borrowDate == LocalDate.now()) {
+                    now
+                } else {
+                    borrowDate.atTime(12, 0).atZone(ZoneId.systemDefault()).toInstant()
+                }
+                val (txType, txTag) = if (direction == DebtDirection.LENT) {
+                    TransactionType.DEBT_LENDING to "Lent · $cleanSource"
+                } else {
+                    TransactionType.DEBT_BORROWING to "Borrowed · $cleanSource"
+                }
+                val tx = insertTransactionInDb(
+                    db = db,
+                    type = txType,
+                    amount = scaledAmount,
+                    tagOrSource = txTag,
+                    note = cleanNote,
+                    accountId = targetAccount.id,
+                    targetAccountId = debtAccount.id,
+                    createdAt = txCreatedAt
+                )
+                val initialTxId = tx.id
 
                 val values = ContentValues().apply {
                     put(ExpenseDatabaseHelper.COL_DIRECTION, direction.name)
@@ -1920,16 +1926,8 @@ class SqliteExpenseRepository(
                     } else {
                         putNull(ExpenseDatabaseHelper.COL_NOTE)
                     }
-                    if (lendAccount != null) {
-                        put(ExpenseDatabaseHelper.COL_ACCOUNT_ID, lendAccount.id)
-                    } else {
-                        putNull(ExpenseDatabaseHelper.COL_ACCOUNT_ID)
-                    }
-                    if (lendingTxId != null) {
-                        put(ExpenseDatabaseHelper.COL_LENDING_TRANSACTION_ID, lendingTxId)
-                    } else {
-                        putNull(ExpenseDatabaseHelper.COL_LENDING_TRANSACTION_ID)
-                    }
+                    put(ExpenseDatabaseHelper.COL_ACCOUNT_ID, targetAccount.id)
+                    put(ExpenseDatabaseHelper.COL_LENDING_TRANSACTION_ID, initialTxId)
                     put(ExpenseDatabaseHelper.COL_IS_SETTLED, 0)
                     putNull(ExpenseDatabaseHelper.COL_SETTLED_AT)
                     put(ExpenseDatabaseHelper.COL_CREATED_AT, now.toEpochMilli())
@@ -1946,11 +1944,11 @@ class SqliteExpenseRepository(
                     borrowDate = borrowDate,
                     dueDate = dueDate,
                     note = cleanNote,
-                    accountId = lendAccount?.id,
-                    accountSerialNumber = lendAccount?.serialNumber,
-                    accountName = lendAccount?.name,
-                    accountShortName = lendAccount?.shortName,
-                    lendingTransactionId = lendingTxId,
+                    accountId = targetAccount.id,
+                    accountSerialNumber = targetAccount.serialNumber,
+                    accountName = targetAccount.name,
+                    accountShortName = targetAccount.shortName,
+                    lendingTransactionId = initialTxId,
                     isSettled = false,
                     settledAt = null,
                     createdAt = now,

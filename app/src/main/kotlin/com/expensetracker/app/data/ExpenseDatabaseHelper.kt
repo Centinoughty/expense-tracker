@@ -104,7 +104,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
             """
             CREATE TABLE IF NOT EXISTS $tableName (
                 $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
-                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION', 'CREDIT_CARD_SETTLEMENT')),
+                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION', 'DEBT_BORROWING', 'CREDIT_CARD_SETTLEMENT')),
                 $COL_AMOUNT TEXT NOT NULL,
                 $COL_TAG_OR_SOURCE TEXT NULL,
                 $COL_NOTE TEXT NULL,
@@ -295,23 +295,28 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 columnDefinition = "INTEGER NULL"
             )
             createCreditCardRemindersTable(db)
-
-            val migrationTable = "${TABLE_TRANSACTIONS}_v9"
-            db.execSQL("DROP TABLE IF EXISTS $migrationTable")
-            createTransactionsTable(db, migrationTable)
-            db.execSQL(
-                """
-                INSERT INTO $migrationTable (
-                    $COL_ID, $COL_TYPE, $COL_AMOUNT, $COL_TAG_OR_SOURCE, $COL_NOTE, $COL_ACCOUNT_ID, $COL_TARGET_ACCOUNT_ID, $COL_CREATED_AT
-                )
-                SELECT $COL_ID, $COL_TYPE, $COL_AMOUNT, $COL_TAG_OR_SOURCE, $COL_NOTE, $COL_ACCOUNT_ID, $COL_TARGET_ACCOUNT_ID, $COL_CREATED_AT
-                FROM $TABLE_TRANSACTIONS
-                """.trimIndent()
-            )
-            db.execSQL("DROP TABLE $TABLE_TRANSACTIONS")
-            db.execSQL("ALTER TABLE $migrationTable RENAME TO $TABLE_TRANSACTIONS")
-            createTransactionIndexes(db)
         }
+        if (oldVersion < 10) {
+            recreateTransactionsTable(db, "v10")
+        }
+    }
+
+    private fun recreateTransactionsTable(db: SQLiteDatabase, versionSuffix: String) {
+        val migrationTable = "${TABLE_TRANSACTIONS}_$versionSuffix"
+        db.execSQL("DROP TABLE IF EXISTS $migrationTable")
+        createTransactionsTable(db, migrationTable)
+        db.execSQL(
+            """
+            INSERT INTO $migrationTable (
+                $COL_ID, $COL_TYPE, $COL_AMOUNT, $COL_TAG_OR_SOURCE, $COL_NOTE, $COL_ACCOUNT_ID, $COL_TARGET_ACCOUNT_ID, $COL_CREATED_AT
+            )
+            SELECT $COL_ID, $COL_TYPE, $COL_AMOUNT, $COL_TAG_OR_SOURCE, $COL_NOTE, $COL_ACCOUNT_ID, $COL_TARGET_ACCOUNT_ID, $COL_CREATED_AT
+            FROM $TABLE_TRANSACTIONS
+            """.trimIndent()
+        )
+        db.execSQL("DROP TABLE $TABLE_TRANSACTIONS")
+        db.execSQL("ALTER TABLE $migrationTable RENAME TO $TABLE_TRANSACTIONS")
+        createTransactionIndexes(db)
     }
 
     private fun ensureColumnExists(
@@ -528,7 +533,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DATABASE_NAME = "expense_tracker.db"
-        const val DATABASE_VERSION = 9
+        const val DATABASE_VERSION = 10
 
         const val TABLE_ACCOUNTS = "accounts"
         const val COL_SERIAL_NUMBER = "serial_number"
