@@ -64,4 +64,18 @@ class InputValidatorTest {
         assertEquals("fast-", InputValidator.formatCategoryLiveInput(" Fast "))
         assertEquals("fast-food", InputValidator.formatCategoryLiveInput(" Fast Food"))
     }
+
+    @Test
+    fun `filterDecimalInput and validateAmount enforce max 9999999_99 and 2 decimal places`() {
+        assertEquals("1234567", InputValidator.filterDecimalInput("12345678"))
+        assertEquals("12.34", InputValidator.filterDecimalInput("12.345"))
+        assertEquals("0.56", InputValidator.filterDecimalInput(".567"))
+        assertEquals("9999999", InputValidator.filterDecimalInput("9999999"))
+        assertEquals("9999999.99", InputValidator.filterDecimalInput("9999999.999"))
+        assertEquals("9999998.99", InputValidator.filterDecimalInput("9999998.999"))
+
+        assertTrue(InputValidator.validateAmount("9999999.99") is ValidationResult.Valid)
+        assertTrue(InputValidator.validateAmount("10000000") is ValidationResult.Invalid)
+        assertTrue(InputValidator.validateAmount("10000000.00") is ValidationResult.Invalid)
+    }
 }

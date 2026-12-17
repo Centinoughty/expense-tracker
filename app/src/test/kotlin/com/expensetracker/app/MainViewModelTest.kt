@@ -7,12 +7,14 @@ import com.expensetracker.app.ui.state.MainViewModel
 import com.expensetracker.app.ui.state.ProfileSubPage
 import com.expensetracker.app.ui.state.TransactionFilter
 import com.expensetracker.core.analytics.BudgetAlertEvaluator
+import com.expensetracker.core.analytics.CreditCardScheduleEvaluator
 import com.expensetracker.core.analytics.RecurringScheduleEvaluator
 import com.expensetracker.core.data.ExpenseRepository
 import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.Budget
 import com.expensetracker.core.model.BudgetAlert
 import com.expensetracker.core.model.Category
+import com.expensetracker.core.model.CreditCardReminder
 import com.expensetracker.core.model.DateFilterPreset
 import com.expensetracker.core.model.DebtBorrowing
 import com.expensetracker.core.model.DebtDirection
@@ -686,6 +688,165 @@ class MainViewModelTest {
         assertEquals(BigDecimal("675.00"), vm.uiState.value.activeRegularAccounts.first { it.id == travelWallet.id }.balance)
     }
 
+    @Test
+    fun `credit card spend, limit enforcement, settlement plan, and settlement flow avoid expense double-counting`() = runTest {
+        val repo = FakeExpenseRepository()
+        val vm = MainViewModel(repo, FakeConfigStore(), autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        val mainWallet = vm.uiState.value.activeFundingAccounts.first()
+        vm.onIncomeAmountChanged("1500")
+        vm.onIncomeSourceChanged("salary")
+        vm.submitIncome(mainWallet.id)
+        advanceUntilIdle()
+
+        // Create a credit card with Main as planned settlement account
+        vm.addCreditCardAccount(
+            rawName = "HDFC Millennia",
+            rawShortName = "MILL",
+            rawCreditLimit = "1000",
+            rawBillingDay = "5",
+            rawSettlementDay = "20",
+            plannedSettlementAccountId = mainWallet.id
+        )
+        advanceUntilIdle()
+
+        val card = vm.uiState.value.activeCreditCards.first()
+        assertEquals("MILL", card.shortName)
+        assertEquals(BigDecimal("1000.00"), card.creditLimit)
+        assertEquals(BigDecimal("1000.00"), card.availableCredit)
+        assertEquals(mainWallet.id, card.plannedSettlementAccountId)
+
+        // Select credit card on Home and spend 600 on flights
+        vm.selectQuickAccount(card.id)
+        vm.onExpenseAmountChanged("600")
+        vm.onExpenseTagChanged("flights")
+        vm.submitExpense()
+        advanceUntilIdle()
+
+        val cardAfterSpend = vm.uiState.value.activeCreditCards.first()
+        assertEquals(BigDecimal("600.00"), cardAfterSpend.balance)
+        assertEquals(BigDecimal("400.00"), cardAfterSpend.availableCredit)
+        assertEquals(BigDecimal("600.00"), vm.uiState.value.analytics.totalExpenses)
+
+        // Attempt to spend above remaining available credit (400) -> fails with error
+        vm.onExpenseAmountChanged("500")
+        vm.onExpenseTagChanged("shopping")
+        vm.submitExpense()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.expenseError?.contains("limit", ignoreCase = true) == true)
+        assertEquals(BigDecimal("600.00"), vm.uiState.value.activeCreditCards.first().balance)
+
+        // Partial settlement of 250 from Main wallet
+        vm.settleCreditCard(
+            cardAccountId = card.id,
+            fromAccountId = mainWallet.id,
+            rawAmount = "250",
+            rawNote = "Partial bill"
+        )
+        advanceUntilIdle()
+
+        val updatedMain = vm.uiState.value.activeFundingAccounts.first { it.id == mainWallet.id }
+        val updatedCard = vm.uiState.value.activeCreditCards.first { it.id == card.id }
+        assertEquals(BigDecimal("1250.00"), updatedMain.balance)
+        assertEquals(BigDecimal("350.00"), updatedCard.balance)
+        assertEquals(BigDecimal("650.00"), updatedCard.availableCredit)
+        // Total Expenses in Analytics stays 600.00 (settlement is NOT double-counted as an expense)
+        assertEquals(BigDecimal("600.00"), vm.uiState.value.analytics.totalExpenses)
+        assertEquals(BigDecimal("250.00"), vm.uiState.value.analytics.totalCreditCardSettlements)
+        assertEquals(1, vm.uiState.value.analytics.creditCardSettlementCount)
+    }
+
+    @Test
+    fun `credit card reminders fire at 3, 2, and 1 day prior and stop once settled`() = runTest {
+        val repo = FakeExpenseRepository()
+        val vm = MainViewModel(repo, FakeConfigStore(), autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        val emitted = mutableListOf<List<CreditCardReminder>>()
+        val job = launch {
+            vm.creditCardReminders.collect { emitted.add(it) }
+        }
+
+        val mainWallet = vm.uiState.value.activeFundingAccounts.first()
+        vm.onIncomeAmountChanged("5000")
+        vm.onIncomeSourceChanged("salary")
+        vm.submitIncome(mainWallet.id)
+        advanceUntilIdle()
+
+        vm.addCreditCardAccount(
+            rawName = "Axis Ace",
+            rawShortName = "ACE",
+            rawCreditLimit = "10000",
+            rawBillingDay = "5",
+            rawSettlementDay = "20",
+            plannedSettlementAccountId = mainWallet.id
+        )
+        advanceUntilIdle()
+        val card = vm.uiState.value.activeCreditCards.first()
+
+        vm.selectQuickAccount(card.id)
+        vm.onExpenseAmountChanged("400")
+        vm.onExpenseTagChanged("dining")
+        vm.submitExpense()
+        advanceUntilIdle()
+
+        // Find next settlement date and test 3 days prior & 2 days prior
+        val nextDue = CreditCardScheduleEvaluator.resolveCycleDates(5, 20, LocalDate.now()).settlementDate
+        vm.processDueCreditCardReminders(today = nextDue.minusDays(3))
+        advanceUntilIdle()
+        assertEquals(1, emitted.size)
+        assertEquals(3, emitted.first().first().daysRemaining)
+
+        // Same day again -> deduplicated
+        vm.processDueCreditCardReminders(today = nextDue.minusDays(3))
+        advanceUntilIdle()
+        assertEquals(1, emitted.size)
+
+        // 2 days prior -> fires
+        vm.processDueCreditCardReminders(today = nextDue.minusDays(2))
+        advanceUntilIdle()
+        assertEquals(2, emitted.size)
+        assertEquals(2, emitted[1].first().daysRemaining)
+
+        // Settle in full, then check 1 day prior -> no reminder
+        vm.settleCreditCard(card.id, mainWallet.id, "400", "Full settlement")
+        advanceUntilIdle()
+
+        vm.processDueCreditCardReminders(today = nextDue.minusDays(1))
+        advanceUntilIdle()
+        assertEquals(2, emitted.size)
+        job.cancel()
+    }
+
+    @Test
+    fun `fingerprint unlock requires PIN to be set and disables when PIN is removed`() = runTest {
+        val repo = FakeExpenseRepository()
+        val vm = MainViewModel(repo, FakeConfigStore(), autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isPinEnabled)
+        assertFalse(vm.uiState.value.isBiometricEnabled)
+
+        // Attempt to enable fingerprint without PIN -> stays disabled
+        vm.setBiometricEnabled(true)
+        assertFalse(vm.uiState.value.isBiometricEnabled)
+
+        // Set PIN, then fingerprint can be enabled
+        vm.setSecurityPin("1234")
+        assertTrue(vm.uiState.value.isPinEnabled)
+        vm.setBiometricEnabled(true)
+        assertTrue(vm.uiState.value.isBiometricEnabled)
+
+        // Removing PIN automatically disables fingerprint unlock
+        vm.removeSecurityPin()
+        assertFalse(vm.uiState.value.isPinEnabled)
+        assertFalse(vm.uiState.value.isBiometricEnabled)
+    }
+
     private class FakeConfigStore : LocalConfigStore {
         private var settings = UserSettings()
         private var pin: String? = null
@@ -741,6 +902,7 @@ class MainViewModelTest {
             Account(id = 999L, serialNumber = 0, name = "Debt Account", shortName = "DEBT", isDefault = false, isActive = true, isDebt = true)
         )
         private val notifiedByMonth = mutableMapOf<String, MutableSet<String>>()
+        private val creditCardRemindersSent = mutableSetOf<String>()
         private var settings = UserSettings()
 
         fun insertDatedExpense(amount: BigDecimal, tag: String, date: LocalDate) {
@@ -777,7 +939,12 @@ class MainViewModelTest {
             createdAt: Instant
         ): Result<Transaction> {
             val cleanTag = InputValidator.normalizeCategoryName(tag).ifEmpty { null }
-            val acc = accounts.firstOrNull { it.id == accountId } ?: accounts.first()
+            val acc = getAccounts().getOrNull()?.firstOrNull { it.id == accountId } ?: accounts.first()
+            if (acc.isCreditCard) {
+                if (amount > acc.availableCredit) {
+                    return Result.failure(IllegalArgumentException("Exceeds available credit limit (${acc.availableCredit})"))
+                }
+            }
             val tx = Transaction(
                 id = nextId++,
                 type = TransactionType.EXPENSE,
@@ -962,23 +1129,40 @@ class MainViewModelTest {
                     acc.add(b.amount.subtract(repaid).max(BigDecimal.ZERO))
                 }.setScale(2)
             val mapped = accounts.map { acc ->
-                if (acc.isDebt) {
-                    acc.copy(balance = totalDebt)
-                } else {
-                    var bal = BigDecimal.ZERO
-                    items.forEach { tx ->
-                        when (tx.type) {
-                            TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
-                                if (tx.accountId == acc.id) bal = bal.add(tx.amount)
-                            TransactionType.EXPENSE, TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING ->
-                                if (tx.accountId == acc.id) bal = bal.subtract(tx.amount)
-                            TransactionType.TRANSFER -> {
-                                if (tx.accountId == acc.id) bal = bal.subtract(tx.amount)
-                                if (tx.targetAccountId == acc.id) bal = bal.add(tx.amount)
+                when {
+                    acc.isDebt -> acc.copy(balance = totalDebt)
+                    acc.isCreditCard -> {
+                        var used = BigDecimal.ZERO
+                        items.forEach { tx ->
+                            when (tx.type) {
+                                TransactionType.EXPENSE ->
+                                    if (tx.accountId == acc.id) used = used.add(tx.amount)
+                                TransactionType.CREDIT_CARD_SETTLEMENT ->
+                                    if (tx.targetAccountId == acc.id) used = used.subtract(tx.amount)
+                                else -> Unit
                             }
                         }
+                        acc.copy(balance = used.max(BigDecimal.ZERO).setScale(2))
                     }
-                    acc.copy(balance = bal.setScale(2))
+                    else -> {
+                        var bal = BigDecimal.ZERO
+                        items.forEach { tx ->
+                            when (tx.type) {
+                                TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
+                                    if (tx.accountId == acc.id) bal = bal.add(tx.amount)
+                                TransactionType.EXPENSE,
+                                TransactionType.DEBT_REPAYMENT,
+                                TransactionType.DEBT_LENDING,
+                                TransactionType.CREDIT_CARD_SETTLEMENT ->
+                                    if (tx.accountId == acc.id) bal = bal.subtract(tx.amount)
+                                TransactionType.TRANSFER -> {
+                                    if (tx.accountId == acc.id) bal = bal.subtract(tx.amount)
+                                    if (tx.targetAccountId == acc.id) bal = bal.add(tx.amount)
+                                }
+                            }
+                        }
+                        acc.copy(balance = bal.setScale(2))
+                    }
                 }
             }
             return Result.success(mapped)
@@ -1001,6 +1185,101 @@ class MainViewModelTest {
             val updated = accounts[idx].copy(name = name.trim(), shortName = shortName.trim().uppercase())
             accounts[idx] = updated
             return Result.success(updated)
+        }
+
+        override suspend fun addCreditCardAccount(
+            name: String,
+            shortName: String,
+            creditLimit: BigDecimal,
+            billingDay: Int,
+            settlementDay: Int,
+            plannedSettlementAccountId: Long?
+        ): Result<Account> {
+            val card = Account(
+                id = nextAccountId++,
+                serialNumber = nextAccountSerial++,
+                name = name.trim(),
+                shortName = shortName.trim().uppercase(),
+                isDefault = false,
+                isCreditCard = true,
+                creditLimit = creditLimit.setScale(2),
+                billingDay = billingDay,
+                settlementDay = settlementDay,
+                plannedSettlementAccountId = plannedSettlementAccountId
+            )
+            accounts.add(card)
+            return Result.success(card)
+        }
+
+        override suspend fun updateCreditCardAccount(
+            id: Long,
+            name: String,
+            shortName: String,
+            creditLimit: BigDecimal,
+            billingDay: Int,
+            settlementDay: Int,
+            plannedSettlementAccountId: Long?
+        ): Result<Account> {
+            val idx = accounts.indexOfFirst { it.id == id }
+            val updated = accounts[idx].copy(
+                name = name.trim(),
+                shortName = shortName.trim().uppercase(),
+                creditLimit = creditLimit.setScale(2),
+                billingDay = billingDay,
+                settlementDay = settlementDay,
+                plannedSettlementAccountId = plannedSettlementAccountId
+            )
+            accounts[idx] = updated
+            return Result.success(updated)
+        }
+
+        override suspend fun setCreditCardPlannedAccount(
+            cardAccountId: Long,
+            plannedAccountId: Long?
+        ): Result<Unit> {
+            val idx = accounts.indexOfFirst { it.id == cardAccountId }
+            accounts[idx] = accounts[idx].copy(plannedSettlementAccountId = plannedAccountId)
+            return Result.success(Unit)
+        }
+
+        override suspend fun settleCreditCard(
+            cardAccountId: Long,
+            fromAccountId: Long,
+            amount: BigDecimal,
+            note: String?,
+            createdAt: Instant
+        ): Result<Transaction> {
+            val card = accounts.first { it.id == cardAccountId && it.isCreditCard }
+            val fromAcc = accounts.first { it.id == fromAccountId && !it.isCreditCard && !it.isDebt }
+            val tx = Transaction(
+                id = nextId++,
+                type = TransactionType.CREDIT_CARD_SETTLEMENT,
+                amount = amount.setScale(2),
+                tagOrSource = "${fromAcc.shortName} -> ${card.shortName}",
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                accountId = fromAcc.id,
+                accountSerialNumber = fromAcc.serialNumber,
+                accountName = fromAcc.name,
+                accountShortName = fromAcc.shortName,
+                targetAccountId = card.id,
+                targetAccountSerialNumber = card.serialNumber,
+                targetAccountName = card.name,
+                targetAccountShortName = card.shortName,
+                createdAt = createdAt
+            )
+            items.add(0, tx)
+            return Result.success(tx)
+        }
+
+        override suspend fun processDueCreditCardReminders(today: LocalDate): Result<List<CreditCardReminder>> {
+            val currentAccounts = getAccounts().getOrThrow()
+            val reminders = CreditCardScheduleEvaluator.evaluateReminders(
+                accounts = currentAccounts,
+                alreadySentKeys = creditCardRemindersSent,
+                today = today
+            )
+            creditCardRemindersSent.addAll(reminders.map { it.key })
+            return Result.success(reminders)
         }
 
         override suspend fun setDefaultAccount(id: Long): Result<Unit> {
@@ -1294,6 +1573,7 @@ class MainViewModelTest {
             debtRepayments.clear()
             debtBorrowings.clear()
             notifiedByMonth.clear()
+            creditCardRemindersSent.clear()
             accounts.clear()
             accounts.add(Account(id = 1L, serialNumber = 1, name = "Main", shortName = "MN", isDefault = true))
             accounts.add(Account(id = debtAccountId, serialNumber = 0, name = "Debt Account", shortName = "DEBT", isDefault = false, isActive = true, isDebt = true))
