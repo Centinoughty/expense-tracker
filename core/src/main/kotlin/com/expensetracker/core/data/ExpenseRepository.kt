@@ -3,6 +3,7 @@ package com.expensetracker.core.data
 import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.Budget
 import com.expensetracker.core.model.Category
+import com.expensetracker.core.model.CreditCardReminder
 import com.expensetracker.core.model.DebtBorrowing
 import com.expensetracker.core.model.DebtDirection
 import com.expensetracker.core.model.DebtRepayment
@@ -77,10 +78,36 @@ interface ExpenseRepository {
     suspend fun getNotifiedThresholds(monthKey: String): Result<Set<String>>
     suspend fun markThresholdsNotified(monthKey: String, keys: List<String>): Result<Unit>
 
-    // Wallets / Accounts (multi-profile support with serial numbers, active status & built-in Debt Account)
+    // Wallets / Accounts & Credit Cards
     suspend fun getAccounts(): Result<List<Account>>
     suspend fun addAccount(name: String, shortName: String): Result<Account>
+    suspend fun addCreditCardAccount(
+        name: String,
+        shortName: String,
+        creditLimit: BigDecimal,
+        billingDay: Int,
+        settlementDay: Int,
+        plannedSettlementAccountId: Long? = null
+    ): Result<Account>
     suspend fun updateAccount(id: Long, name: String, shortName: String): Result<Account>
+    suspend fun updateCreditCardAccount(
+        id: Long,
+        name: String,
+        shortName: String,
+        creditLimit: BigDecimal,
+        billingDay: Int,
+        settlementDay: Int,
+        plannedSettlementAccountId: Long? = null
+    ): Result<Account>
+    suspend fun setCreditCardPlannedAccount(cardAccountId: Long, plannedAccountId: Long?): Result<Unit>
+    suspend fun settleCreditCard(
+        cardAccountId: Long,
+        fromAccountId: Long,
+        amount: BigDecimal,
+        note: String? = null,
+        createdAt: Instant = Instant.now()
+    ): Result<Transaction>
+    suspend fun processDueCreditCardReminders(today: LocalDate = LocalDate.now()): Result<List<CreditCardReminder>>
     suspend fun setDefaultAccount(id: Long): Result<Unit>
     suspend fun setAccountActive(id: Long, isActive: Boolean): Result<Account>
     suspend fun reorderAccounts(orderedIds: List<Long>): Result<Unit>

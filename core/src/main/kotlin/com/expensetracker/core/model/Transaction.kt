@@ -1,6 +1,7 @@
 package com.expensetracker.core.model
 
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.time.Instant
 import java.time.LocalDate
 
@@ -10,7 +11,8 @@ enum class TransactionType {
     TRANSFER,
     DEBT_REPAYMENT,
     DEBT_LENDING,
-    DEBT_COLLECTION
+    DEBT_COLLECTION,
+    CREDIT_CARD_SETTLEMENT
 }
 
 enum class DebtDirection {
@@ -60,8 +62,36 @@ data class Account(
     val isDefault: Boolean = false,
     val isActive: Boolean = true,
     val isDebt: Boolean = false,
+    val isCreditCard: Boolean = false,
+    val creditLimit: BigDecimal? = null,
+    val billingDay: Int? = null,
+    val settlementDay: Int? = null,
+    val plannedSettlementAccountId: Long? = null,
     val balance: BigDecimal = BigDecimal.ZERO,
     val createdAt: Instant = Instant.now()
+) {
+    val availableCredit: BigDecimal?
+        get() = if (isCreditCard && creditLimit != null) {
+            creditLimit.subtract(balance).setScale(2, RoundingMode.HALF_UP)
+        } else {
+            null
+        }
+}
+
+data class CreditCardCycleDates(
+    val billingDate: LocalDate,
+    val settlementDate: LocalDate
+)
+
+data class CreditCardReminder(
+    val key: String,
+    val accountId: Long,
+    val accountName: String,
+    val accountShortName: String,
+    val amountDue: BigDecimal,
+    val settlementDate: LocalDate,
+    val daysRemaining: Int,
+    val plannedSettlementAccountName: String? = null
 )
 
 data class DebtRepayment(
@@ -195,6 +225,7 @@ data class AnalyticsSummary(
     val netBalance: BigDecimal = BigDecimal.ZERO,
     val totalTransfers: BigDecimal = BigDecimal.ZERO,
     val totalDebtRepayments: BigDecimal = BigDecimal.ZERO,
+    val totalCreditCardSettlements: BigDecimal = BigDecimal.ZERO,
     val topSpendingCategory: TagAnalytics? = null,
     val spendingByTag: List<TagAnalytics> = emptyList(),
     val topIncomeSource: TagAnalytics? = null,
@@ -204,7 +235,8 @@ data class AnalyticsSummary(
     val expenseCount: Int = 0,
     val incomeCount: Int = 0,
     val transferCount: Int = 0,
-    val debtRepaymentCount: Int = 0
+    val debtRepaymentCount: Int = 0,
+    val creditCardSettlementCount: Int = 0
 )
 
 data class UserSettings(

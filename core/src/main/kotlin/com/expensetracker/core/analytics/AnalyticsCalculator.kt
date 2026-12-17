@@ -27,10 +27,19 @@ object AnalyticsCalculator {
         val transferBreakdown = computeTransferBreakdown(transactions)
         var totalDebtRepayments = BigDecimal.ZERO
         var debtRepaymentCount = 0
+        var totalCardSettlements = BigDecimal.ZERO
+        var cardSettlementCount = 0
         for (tx in transactions) {
-            if (tx.type == TransactionType.DEBT_REPAYMENT) {
-                totalDebtRepayments = totalDebtRepayments.add(tx.amount)
-                debtRepaymentCount++
+            when (tx.type) {
+                TransactionType.DEBT_REPAYMENT -> {
+                    totalDebtRepayments = totalDebtRepayments.add(tx.amount)
+                    debtRepaymentCount++
+                }
+                TransactionType.CREDIT_CARD_SETTLEMENT -> {
+                    totalCardSettlements = totalCardSettlements.add(tx.amount)
+                    cardSettlementCount++
+                }
+                else -> Unit
             }
         }
 
@@ -43,6 +52,7 @@ object AnalyticsCalculator {
             netBalance = totalIncome.subtract(totalExpenses).setScale(2, RoundingMode.HALF_UP),
             totalTransfers = transferBreakdown.total,
             totalDebtRepayments = totalDebtRepayments.setScale(2, RoundingMode.HALF_UP),
+            totalCreditCardSettlements = totalCardSettlements.setScale(2, RoundingMode.HALF_UP),
             topSpendingCategory = expenseBreakdown.categories.firstOrNull(),
             spendingByTag = expenseBreakdown.categories,
             topIncomeSource = incomeBreakdown.categories.firstOrNull(),
@@ -52,7 +62,8 @@ object AnalyticsCalculator {
             expenseCount = expenseBreakdown.count,
             incomeCount = incomeBreakdown.count,
             transferCount = transferBreakdown.count,
-            debtRepaymentCount = debtRepaymentCount
+            debtRepaymentCount = debtRepaymentCount,
+            creditCardSettlementCount = cardSettlementCount
         )
     }
 

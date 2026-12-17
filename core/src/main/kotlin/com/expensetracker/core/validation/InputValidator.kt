@@ -13,7 +13,9 @@ object InputValidator {
     private const val MAX_TAG_LENGTH = 100
     private const val MAX_NOTE_LENGTH = 255
     private const val MAX_PHONE_LENGTH = 25
-    private val MAX_AMOUNT = BigDecimal("999999999.99")
+    private const val MAX_INTEGER_DIGITS = 7
+    private const val MAX_DECIMAL_DIGITS = 2
+    val MAX_AMOUNT: BigDecimal = BigDecimal("9999999.99")
     private val PHONE_PATTERN = Regex("^[+0-9()\\-\\s]*$")
 
     fun validateAmount(rawInput: String): ValidationResult<BigDecimal> {
@@ -28,11 +30,48 @@ object InputValidator {
             return ValidationResult.Invalid("Amount must be greater than zero")
         }
         if (parsed > MAX_AMOUNT) {
-            return ValidationResult.Invalid("Amount exceeds maximum supported limit")
+            return ValidationResult.Invalid("Amount cannot exceed 9999999.99")
         }
 
         val scaled = parsed.setScale(2, RoundingMode.HALF_UP)
         return ValidationResult.Valid(scaled)
+    }
+
+    /**
+     * Filters live decimal input to allow at most 2 digits after the decimal point
+     * and a maximum value of 9,999,999.99.
+     */
+    fun filterDecimalInput(rawInput: String): String {
+        val result = StringBuilder()
+        var hasDot = false
+        var integerDigits = 0
+        var decimalDigits = 0
+
+        for (ch in rawInput) {
+            when {
+                ch.isDigit() -> {
+                    if (!hasDot && integerDigits >= MAX_INTEGER_DIGITS) continue
+                    if (hasDot && decimalDigits >= MAX_DECIMAL_DIGITS) continue
+
+                    val candidate = result.toString() + ch
+                    val parsed = candidate.toBigDecimalOrNull() ?: continue
+                    if (parsed > MAX_AMOUNT) continue
+
+                    result.append(ch)
+                    if (hasDot) decimalDigits++ else integerDigits++
+                }
+
+                ch == '.' && !hasDot -> {
+                    if (result.isEmpty()) {
+                        result.append('0')
+                        integerDigits = 1
+                    }
+                    result.append('.')
+                    hasDot = true
+                }
+            }
+        }
+        return result.toString()
     }
 
     /**
@@ -150,6 +189,19 @@ object InputValidator {
             else -> "WL"
         }
         return ValidationResult.Valid(autoAcronym)
+    }
+
+    fun validateDayOfMonth(rawDay: String, label: String): ValidationResult<Int> {
+        val trimmed = rawDay.trim()
+        if (trimmed.isEmpty()) {
+            return ValidationResult.Invalid("Please enter $label (1–31)")
+        }
+        val day = trimmed.toIntOrNull()
+            ?: return ValidationResult.Invalid("$label must be a day between 1 and 31")
+        if (day !in 1..31) {
+            return ValidationResult.Invalid("$label must be between 1 and 31")
+        }
+        return ValidationResult.Valid(day)
     }
 
     fun normalizeOptionalNote(rawNote: String?): ValidationResult<String?> {
