@@ -14,6 +14,7 @@ import com.expensetracker.app.MainActivity
 import com.expensetracker.app.R
 import com.expensetracker.app.ui.components.formatCurrency
 import com.expensetracker.core.model.BudgetAlert
+import com.expensetracker.core.model.CreditCardReminder
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.TransactionType
 import java.time.format.DateTimeFormatter
@@ -26,6 +27,9 @@ object BudgetNotificationHelper {
 
     private const val RECURRING_CHANNEL_ID = "recurring_reminders"
     private const val RECURRING_CHANNEL_NAME = "Recurring Reminders"
+
+    private const val CREDIT_CARD_CHANNEL_ID = "credit_card_reminders"
+    private const val CREDIT_CARD_CHANNEL_NAME = "Credit Card Reminders"
 
     private val REMINDER_DATE_FMT = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ENGLISH)
 
@@ -51,6 +55,16 @@ object BudgetNotificationHelper {
                 description = "Reminders sent one day before scheduled recurring transactions."
             }
             manager.createNotificationChannel(recurringChannel)
+        }
+        if (manager.getNotificationChannel(CREDIT_CARD_CHANNEL_ID) == null) {
+            val ccChannel = NotificationChannel(
+                CREDIT_CARD_CHANNEL_ID,
+                CREDIT_CARD_CHANNEL_NAME,
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Reminders sent 3, 2, and 1 day before unsettled credit card settlement deadlines."
+            }
+            manager.createNotificationChannel(ccChannel)
         }
     }
 
@@ -121,6 +135,43 @@ object BudgetNotificationHelper {
                 .build()
 
             manager.notify("recurring:${rule.id}:${rule.nextDueDate}".hashCode(), notification)
+        }
+        return true
+    }
+
+    fun showCreditCardReminders(
+        context: Context,
+        reminders: List<CreditCardReminder>,
+        currencySymbol: String
+    ): Boolean {
+        if (reminders.isEmpty() || !hasNotificationPermission(context)) return false
+        ensureChannel(context)
+
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return false
+
+        val pendingIntent = createLaunchPendingIntent(context)
+        reminders.forEach { reminder ->
+            val formattedAmount = formatCurrency(reminder.amountDue, currencySymbol)
+            val dateLabel = REMINDER_DATE_FMT.format(reminder.settlementDate)
+            val timingLabel = when (reminder.daysRemaining) {
+                1 -> "Tomorrow"
+                else -> "in ${reminder.daysRemaining} Days"
+            }
+            val title = "${reminder.accountName} Settlement Due $timingLabel"
+            val planSuffix = reminder.plannedSettlementAccountName?.let { " Planned: $it." }.orEmpty()
+            val body = "$formattedAmount unsettled, last date $dateLabel.$planSuffix"
+
+            val notification = Notification.Builder(context, CREDIT_CARD_CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setStyle(Notification.BigTextStyle().bigText(body))
+                .setContentIntent(pendingIntent)
+                .setAutoCancel(true)
+                .build()
+
+            manager.notify(reminder.key.hashCode(), notification)
         }
         return true
     }

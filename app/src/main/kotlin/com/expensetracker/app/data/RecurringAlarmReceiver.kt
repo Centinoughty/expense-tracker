@@ -53,6 +53,15 @@ object RecurringScheduler {
         val currency = repository.getUserSettings().getOrNull()?.currencySymbol
             ?: configStore.loadCachedUserSettings().currencySymbol
 
+        val creditCardReminders = repository.processDueCreditCardReminders(LocalDate.now()).getOrElse { emptyList() }
+        if (creditCardReminders.isNotEmpty()) {
+            BudgetNotificationHelper.showCreditCardReminders(
+                context = context,
+                reminders = creditCardReminders,
+                currencySymbol = currency
+            )
+        }
+
         if (result.dayBeforeReminders.isNotEmpty()) {
             BudgetNotificationHelper.showRecurringReminders(
                 context = context,

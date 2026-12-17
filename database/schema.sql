@@ -1,4 +1,4 @@
--- Expense Tracker Local SQLite Schema (expense_tracker.db, v8)
+-- Expense Tracker Local SQLite Schema (expense_tracker.db, v9)
 -- Created automatically on first launch by ExpenseDatabaseHelper.kt
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -9,18 +9,23 @@ CREATE TABLE IF NOT EXISTS accounts (
     is_default INTEGER NOT NULL DEFAULT 0,
     is_active INTEGER NOT NULL DEFAULT 1,
     is_debt INTEGER NOT NULL DEFAULT 0,
+    is_credit_card INTEGER NOT NULL DEFAULT 0,
+    credit_limit TEXT NULL,
+    billing_day INTEGER NULL,
+    settlement_day INTEGER NULL,
+    planned_settlement_account_id INTEGER NULL,
     created_at INTEGER NOT NULL
 );
 
-INSERT OR IGNORE INTO accounts (id, serial_number, name, short_name, is_default, is_active, is_debt, created_at)
-VALUES (1, 1, 'Main', 'MN', 1, 1, 0, 0);
+INSERT OR IGNORE INTO accounts (id, serial_number, name, short_name, is_default, is_active, is_debt, is_credit_card, created_at)
+VALUES (1, 1, 'Main', 'MN', 1, 1, 0, 0, 0);
 
-INSERT OR IGNORE INTO accounts (serial_number, name, short_name, is_default, is_active, is_debt, created_at)
-VALUES (0, 'Debt Account', 'DEBT', 0, 1, 1, 0);
+INSERT OR IGNORE INTO accounts (serial_number, name, short_name, is_default, is_active, is_debt, is_credit_card, created_at)
+VALUES (0, 'Debt Account', 'DEBT', 0, 1, 1, 0, 0);
 
 CREATE TABLE IF NOT EXISTS transactions (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION')),
+    type TEXT NOT NULL CHECK(type IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION', 'CREDIT_CARD_SETTLEMENT')),
     amount TEXT NOT NULL,
     tag_or_source TEXT NULL,
     note TEXT NULL,
@@ -116,4 +121,13 @@ CREATE TABLE IF NOT EXISTS debt_repayments (
     note TEXT NULL,
     transaction_id INTEGER NULL,
     created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS credit_card_reminders_sent (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id INTEGER NOT NULL,
+    settlement_date TEXT NOT NULL,
+    days_before INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(account_id, settlement_date, days_before)
 );

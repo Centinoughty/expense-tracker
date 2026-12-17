@@ -25,6 +25,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         createBudgetsTables(db)
         createRecurringTransactionsTable(db)
         createDebtTables(db)
+        createCreditCardRemindersTable(db)
         db.execSQL(
             """
             CREATE TABLE IF NOT EXISTS $TABLE_USER_SETTINGS (
@@ -57,6 +58,11 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 $COL_IS_DEFAULT INTEGER NOT NULL DEFAULT 0,
                 $COL_IS_ACTIVE INTEGER NOT NULL DEFAULT 1,
                 $COL_IS_DEBT INTEGER NOT NULL DEFAULT 0,
+                $COL_IS_CREDIT_CARD INTEGER NOT NULL DEFAULT 0,
+                $COL_CREDIT_LIMIT TEXT NULL,
+                $COL_BILLING_DAY INTEGER NULL,
+                $COL_SETTLEMENT_DAY INTEGER NULL,
+                $COL_PLANNED_SETTLEMENT_ACCOUNT_ID INTEGER NULL,
                 $COL_CREATED_AT INTEGER NOT NULL
             )
             """.trimIndent()
@@ -64,8 +70,8 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         db.execSQL(
             """
             INSERT OR IGNORE INTO $TABLE_ACCOUNTS (
-                $COL_ID, $COL_SERIAL_NUMBER, $COL_NAME, $COL_SHORT_NAME, $COL_IS_DEFAULT, $COL_IS_ACTIVE, $COL_IS_DEBT, $COL_CREATED_AT
-            ) VALUES (1, 1, 'Main', 'MN', 1, 1, 0, 0)
+                $COL_ID, $COL_SERIAL_NUMBER, $COL_NAME, $COL_SHORT_NAME, $COL_IS_DEFAULT, $COL_IS_ACTIVE, $COL_IS_DEBT, $COL_IS_CREDIT_CARD, $COL_CREATED_AT
+            ) VALUES (1, 1, 'Main', 'MN', 1, 1, 0, 0, 0)
             """.trimIndent()
         )
         ensureBuiltInDebtAccount(db)
@@ -98,7 +104,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
             """
             CREATE TABLE IF NOT EXISTS $tableName (
                 $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
-                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION')),
+                $COL_TYPE TEXT NOT NULL CHECK($COL_TYPE IN ('EXPENSE', 'INCOME', 'TRANSFER', 'DEBT_REPAYMENT', 'DEBT_LENDING', 'DEBT_COLLECTION', 'CREDIT_CARD_SETTLEMENT')),
                 $COL_AMOUNT TEXT NOT NULL,
                 $COL_TAG_OR_SOURCE TEXT NULL,
                 $COL_NOTE TEXT NULL,
@@ -255,8 +261,42 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
                 columnName = COL_LENDING_TRANSACTION_ID,
                 columnDefinition = "INTEGER NULL"
             )
+            normalizeStoredCategoriesAndTags(db)
+        }
+        if (oldVersion < 9) {
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_ACCOUNTS,
+                columnName = COL_IS_CREDIT_CARD,
+                columnDefinition = "INTEGER NOT NULL DEFAULT 0"
+            )
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_ACCOUNTS,
+                columnName = COL_CREDIT_LIMIT,
+                columnDefinition = "TEXT NULL"
+            )
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_ACCOUNTS,
+                columnName = COL_BILLING_DAY,
+                columnDefinition = "INTEGER NULL"
+            )
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_ACCOUNTS,
+                columnName = COL_SETTLEMENT_DAY,
+                columnDefinition = "INTEGER NULL"
+            )
+            ensureColumnExists(
+                db = db,
+                tableName = TABLE_ACCOUNTS,
+                columnName = COL_PLANNED_SETTLEMENT_ACCOUNT_ID,
+                columnDefinition = "INTEGER NULL"
+            )
+            createCreditCardRemindersTable(db)
 
-            val migrationTable = "${TABLE_TRANSACTIONS}_v8"
+            val migrationTable = "${TABLE_TRANSACTIONS}_v9"
             db.execSQL("DROP TABLE IF EXISTS $migrationTable")
             createTransactionsTable(db, migrationTable)
             db.execSQL(
@@ -271,8 +311,6 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
             db.execSQL("DROP TABLE $TABLE_TRANSACTIONS")
             db.execSQL("ALTER TABLE $migrationTable RENAME TO $TABLE_TRANSACTIONS")
             createTransactionIndexes(db)
-
-            normalizeStoredCategoriesAndTags(db)
         }
     }
 
@@ -473,9 +511,24 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         )
     }
 
+    private fun createCreditCardRemindersTable(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS $TABLE_CREDIT_CARD_REMINDERS (
+                $COL_ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                $COL_ACCOUNT_ID INTEGER NOT NULL,
+                $COL_SETTLEMENT_DATE TEXT NOT NULL,
+                $COL_DAYS_BEFORE INTEGER NOT NULL,
+                $COL_CREATED_AT INTEGER NOT NULL,
+                UNIQUE($COL_ACCOUNT_ID, $COL_SETTLEMENT_DATE, $COL_DAYS_BEFORE)
+            )
+            """.trimIndent()
+        )
+    }
+
     companion object {
         const val DATABASE_NAME = "expense_tracker.db"
-        const val DATABASE_VERSION = 8
+        const val DATABASE_VERSION = 9
 
         const val TABLE_ACCOUNTS = "accounts"
         const val COL_SERIAL_NUMBER = "serial_number"
@@ -483,6 +536,15 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         const val COL_SHORT_NAME = "short_name"
         const val COL_IS_DEFAULT = "is_default"
         const val COL_IS_DEBT = "is_debt"
+        const val COL_IS_CREDIT_CARD = "is_credit_card"
+        const val COL_CREDIT_LIMIT = "credit_limit"
+        const val COL_BILLING_DAY = "billing_day"
+        const val COL_SETTLEMENT_DAY = "settlement_day"
+        const val COL_PLANNED_SETTLEMENT_ACCOUNT_ID = "planned_settlement_account_id"
+
+        const val TABLE_CREDIT_CARD_REMINDERS = "credit_card_reminders_sent"
+        const val COL_SETTLEMENT_DATE = "settlement_date"
+        const val COL_DAYS_BEFORE = "days_before"
 
         const val TABLE_DEBT_BORROWINGS = "debt_borrowings"
         const val COL_DIRECTION = "direction"

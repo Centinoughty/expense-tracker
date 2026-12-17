@@ -5,11 +5,13 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import com.expensetracker.core.analytics.BudgetAlertEvaluator
+import com.expensetracker.core.analytics.CreditCardScheduleEvaluator
 import com.expensetracker.core.analytics.RecurringScheduleEvaluator
 import com.expensetracker.core.data.ExpenseRepository
 import com.expensetracker.core.model.Account
 import com.expensetracker.core.model.Budget
 import com.expensetracker.core.model.Category
+import com.expensetracker.core.model.CreditCardReminder
 import com.expensetracker.core.model.DebtBorrowing
 import com.expensetracker.core.model.DebtDirection
 import com.expensetracker.core.model.DebtRepayment
@@ -101,8 +103,12 @@ class SqliteExpenseRepository(
                     ?: error("Source wallet not found")
                 val toAcc = queryAccountById(db, toAccountId)
                     ?: error("Destination wallet not found")
-                require(fromAcc.isActive && !fromAcc.isDebt) { "Source wallet must be an active regular account" }
-                require(toAcc.isActive && !toAcc.isDebt) { "Destination wallet must be an active regular account" }
+                require(fromAcc.isActive && !fromAcc.isDebt && !fromAcc.isCreditCard) {
+                    "Source wallet must be an active regular funding account"
+                }
+                require(toAcc.isActive && !toAcc.isDebt && !toAcc.isCreditCard) {
+                    "Destination wallet must be an active regular funding account"
+                }
                 val routeLabel = "${fromAcc.shortName} → ${toAcc.shortName}"
                 val tx = insertTransactionInDb(
                     db = db,
@@ -168,6 +174,22 @@ class SqliteExpenseRepository(
         if (type == TransactionType.EXPENSE || type == TransactionType.INCOME) {
             require(resolvedAccount.isActive && !resolvedAccount.isDebt) {
                 "Selected wallet is inactive or cannot be used for this transaction"
+            }
+            if (type == TransactionType.INCOME) {
+                require(!resolvedAccount.isCreditCard) {
+                    "Income cannot be added directly to a credit card account"
+                }
+            }
+            if (type == TransactionType.EXPENSE && resolvedAccount.isCreditCard) {
+                val limit = resolvedAccount.creditLimit
+                if (limit != null) {
+                    val currentUsed = queryCreditCardUsedBalance(db, resolvedAccount.id)
+                    val available = limit.subtract(currentUsed).max(BigDecimal.ZERO)
+                        .setScale(2, RoundingMode.HALF_UP)
+                    require(currentUsed.add(amount) <= limit) {
+                        "Exceeds credit limit (${available.toPlainString()} available)"
+                    }
+                }
             }
         }
         val resolvedTarget = targetAccountId?.let { queryAccountById(db, it) }
@@ -863,9 +885,45 @@ class SqliteExpenseRepository(
         }
     }
 
+    private fun queryCreditCardUsedBalance(db: SQLiteDatabase, cardAccountId: Long): BigDecimal {
+        var used = BigDecimal.ZERO
+        val sql = """
+            SELECT ${ExpenseDatabaseHelper.COL_TYPE},
+                   ${ExpenseDatabaseHelper.COL_AMOUNT},
+                   ${ExpenseDatabaseHelper.COL_ACCOUNT_ID},
+                   ${ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID}
+            FROM ${ExpenseDatabaseHelper.TABLE_TRANSACTIONS}
+            WHERE ${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = ?
+               OR ${ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID} = ?
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf(cardAccountId.toString(), cardAccountId.toString())).use { cursor ->
+            while (cursor.moveToNext()) {
+                val txType = TransactionType.valueOf(cursor.getString(0))
+                val amt = cursor.getString(1).toBigDecimalOrNull() ?: BigDecimal.ZERO
+                val accId = cursor.getLong(2)
+                val targetId = if (cursor.isNull(3)) null else cursor.getLong(3)
+                when (txType) {
+                    TransactionType.EXPENSE -> if (accId == cardAccountId) used = used.add(amt)
+                    TransactionType.CREDIT_CARD_SETTLEMENT -> if (targetId == cardAccountId) used = used.subtract(amt)
+                    TransactionType.INCOME, TransactionType.DEBT_COLLECTION ->
+                        if (accId == cardAccountId) used = used.subtract(amt)
+                    TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING ->
+                        if (accId == cardAccountId) used = used.add(amt)
+                    TransactionType.TRANSFER -> {
+                        if (accId == cardAccountId) used = used.add(amt)
+                        if (targetId == cardAccountId) used = used.subtract(amt)
+                    }
+                }
+            }
+        }
+        return used.max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
+    }
+
     private fun queryAccountsWithBalances(db: SQLiteDatabase): List<Account> {
         val rawAccounts = queryRawAccounts(db)
-        val balances = HashMap<Long, BigDecimal>()
+        val regularBalances = HashMap<Long, BigDecimal>()
+        val cardUsedBalances = HashMap<Long, BigDecimal>()
+        val cardIds = rawAccounts.filter { it.isCreditCard }.map { it.id }.toHashSet()
         val txSql = """
             SELECT ${ExpenseDatabaseHelper.COL_TYPE},
                    ${ExpenseDatabaseHelper.COL_AMOUNT},
@@ -881,15 +939,29 @@ class SqliteExpenseRepository(
                 val targetId = if (cursor.isNull(3)) null else cursor.getLong(3)
                 when (type) {
                     TransactionType.INCOME, TransactionType.DEBT_COLLECTION -> {
-                        balances[accId] = (balances[accId] ?: BigDecimal.ZERO).add(amount)
+                        if (accId in cardIds) {
+                            cardUsedBalances[accId] = (cardUsedBalances[accId] ?: BigDecimal.ZERO).subtract(amount)
+                        } else {
+                            regularBalances[accId] = (regularBalances[accId] ?: BigDecimal.ZERO).add(amount)
+                        }
                     }
                     TransactionType.EXPENSE, TransactionType.DEBT_REPAYMENT, TransactionType.DEBT_LENDING -> {
-                        balances[accId] = (balances[accId] ?: BigDecimal.ZERO).subtract(amount)
+                        if (accId in cardIds) {
+                            cardUsedBalances[accId] = (cardUsedBalances[accId] ?: BigDecimal.ZERO).add(amount)
+                        } else {
+                            regularBalances[accId] = (regularBalances[accId] ?: BigDecimal.ZERO).subtract(amount)
+                        }
                     }
                     TransactionType.TRANSFER -> {
-                        balances[accId] = (balances[accId] ?: BigDecimal.ZERO).subtract(amount)
+                        regularBalances[accId] = (regularBalances[accId] ?: BigDecimal.ZERO).subtract(amount)
                         if (targetId != null) {
-                            balances[targetId] = (balances[targetId] ?: BigDecimal.ZERO).add(amount)
+                            regularBalances[targetId] = (regularBalances[targetId] ?: BigDecimal.ZERO).add(amount)
+                        }
+                    }
+                    TransactionType.CREDIT_CARD_SETTLEMENT -> {
+                        regularBalances[accId] = (regularBalances[accId] ?: BigDecimal.ZERO).subtract(amount)
+                        if (targetId != null && targetId in cardIds) {
+                            cardUsedBalances[targetId] = (cardUsedBalances[targetId] ?: BigDecimal.ZERO).subtract(amount)
                         }
                     }
                 }
@@ -897,10 +969,12 @@ class SqliteExpenseRepository(
         }
         val outstandingDebt = queryTotalOutstandingDebt(db)
         return rawAccounts.map { account ->
-            val resolvedBalance = if (account.isDebt) {
-                outstandingDebt
-            } else {
-                (balances[account.id] ?: BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
+            val resolvedBalance = when {
+                account.isDebt -> outstandingDebt
+                account.isCreditCard -> (cardUsedBalances[account.id] ?: BigDecimal.ZERO)
+                    .max(BigDecimal.ZERO)
+                    .setScale(2, RoundingMode.HALF_UP)
+                else -> (regularBalances[account.id] ?: BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP)
             }
             account.copy(balance = resolvedBalance)
         }
@@ -914,24 +988,8 @@ class SqliteExpenseRepository(
                 val db = dbHelper.writableDatabase
                 db.beginTransaction()
                 try {
-                    val nextSerial = db.rawQuery(
-                        """
-                        SELECT COALESCE(MAX(${ExpenseDatabaseHelper.COL_SERIAL_NUMBER}), 0) + 1
-                        FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS}
-                        WHERE ${ExpenseDatabaseHelper.COL_IS_DEBT} = 0
-                        """.trimIndent(),
-                        null
-                    ).use { c -> if (c.moveToFirst()) c.getInt(0).coerceAtLeast(1) else 1 }
-
-                    val hasActiveDefault = db.rawQuery(
-                        """
-                        SELECT COUNT(*) FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS}
-                        WHERE ${ExpenseDatabaseHelper.COL_IS_DEFAULT} = 1
-                          AND ${ExpenseDatabaseHelper.COL_IS_ACTIVE} = 1
-                          AND ${ExpenseDatabaseHelper.COL_IS_DEBT} = 0
-                        """.trimIndent(),
-                        null
-                    ).use { c -> if (c.moveToFirst()) c.getInt(0) > 0 else false }
+                    val nextSerial = nextRegularAccountSerial(db)
+                    val hasActiveDefault = hasActiveDefaultRegularAccount(db)
 
                     val now = Instant.now()
                     val isDefault = !hasActiveDefault
@@ -942,6 +1000,7 @@ class SqliteExpenseRepository(
                         put(ExpenseDatabaseHelper.COL_IS_DEFAULT, if (isDefault) 1 else 0)
                         put(ExpenseDatabaseHelper.COL_IS_ACTIVE, 1)
                         put(ExpenseDatabaseHelper.COL_IS_DEBT, 0)
+                        put(ExpenseDatabaseHelper.COL_IS_CREDIT_CARD, 0)
                         put(ExpenseDatabaseHelper.COL_CREATED_AT, now.toEpochMilli())
                     }
                     val id = db.insertOrThrow(ExpenseDatabaseHelper.TABLE_ACCOUNTS, null, values)
@@ -954,6 +1013,7 @@ class SqliteExpenseRepository(
                         isDefault = isDefault,
                         isActive = true,
                         isDebt = false,
+                        isCreditCard = false,
                         balance = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
                         createdAt = now
                     )
@@ -962,6 +1022,76 @@ class SqliteExpenseRepository(
                 }
             }
         }
+
+    override suspend fun addCreditCardAccount(
+        name: String,
+        shortName: String,
+        creditLimit: BigDecimal,
+        billingDay: Int,
+        settlementDay: Int,
+        plannedSettlementAccountId: Long?
+    ): Result<Account> = withContext(ioDispatcher) {
+        runCatching {
+            val cleanName = name.trim()
+            val cleanShort = shortName.trim().uppercase()
+            val scaledLimit = creditLimit.setScale(2, RoundingMode.HALF_UP)
+            require(scaledLimit > BigDecimal.ZERO) { "Credit limit must be greater than zero" }
+            val safeBilling = billingDay.coerceIn(1, 31)
+            val safeSettlement = settlementDay.coerceIn(1, 31)
+
+            val db = dbHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                val resolvedPlannedId = plannedSettlementAccountId?.let { pid ->
+                    val planAcc = queryAccountById(db, pid)
+                    require(planAcc != null && planAcc.isActive && !planAcc.isDebt && !planAcc.isCreditCard) {
+                        "Planned settlement account must be an active regular account"
+                    }
+                    planAcc.id
+                }
+                val nextSerial = nextRegularAccountSerial(db)
+                val now = Instant.now()
+                val values = ContentValues().apply {
+                    put(ExpenseDatabaseHelper.COL_SERIAL_NUMBER, nextSerial)
+                    put(ExpenseDatabaseHelper.COL_NAME, cleanName)
+                    put(ExpenseDatabaseHelper.COL_SHORT_NAME, cleanShort)
+                    put(ExpenseDatabaseHelper.COL_IS_DEFAULT, 0)
+                    put(ExpenseDatabaseHelper.COL_IS_ACTIVE, 1)
+                    put(ExpenseDatabaseHelper.COL_IS_DEBT, 0)
+                    put(ExpenseDatabaseHelper.COL_IS_CREDIT_CARD, 1)
+                    put(ExpenseDatabaseHelper.COL_CREDIT_LIMIT, scaledLimit.toPlainString())
+                    put(ExpenseDatabaseHelper.COL_BILLING_DAY, safeBilling)
+                    put(ExpenseDatabaseHelper.COL_SETTLEMENT_DAY, safeSettlement)
+                    if (resolvedPlannedId != null) {
+                        put(ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID, resolvedPlannedId)
+                    } else {
+                        putNull(ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID)
+                    }
+                    put(ExpenseDatabaseHelper.COL_CREATED_AT, now.toEpochMilli())
+                }
+                val id = db.insertOrThrow(ExpenseDatabaseHelper.TABLE_ACCOUNTS, null, values)
+                db.setTransactionSuccessful()
+                Account(
+                    id = id,
+                    serialNumber = nextSerial,
+                    name = cleanName,
+                    shortName = cleanShort,
+                    isDefault = false,
+                    isActive = true,
+                    isDebt = false,
+                    isCreditCard = true,
+                    creditLimit = scaledLimit,
+                    billingDay = safeBilling,
+                    settlementDay = safeSettlement,
+                    plannedSettlementAccountId = resolvedPlannedId,
+                    balance = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP),
+                    createdAt = now
+                )
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
 
     override suspend fun updateAccount(id: Long, name: String, shortName: String): Result<Account> =
         withContext(ioDispatcher) {
@@ -985,6 +1115,215 @@ class SqliteExpenseRepository(
                 queryAccountsWithBalances(db).firstOrNull { it.id == id } ?: error("Account not found")
             }
         }
+
+    override suspend fun updateCreditCardAccount(
+        id: Long,
+        name: String,
+        shortName: String,
+        creditLimit: BigDecimal,
+        billingDay: Int,
+        settlementDay: Int,
+        plannedSettlementAccountId: Long?
+    ): Result<Account> = withContext(ioDispatcher) {
+        runCatching {
+            val cleanName = name.trim()
+            val cleanShort = shortName.trim().uppercase()
+            val scaledLimit = creditLimit.setScale(2, RoundingMode.HALF_UP)
+            require(scaledLimit > BigDecimal.ZERO) { "Credit limit must be greater than zero" }
+            val safeBilling = billingDay.coerceIn(1, 31)
+            val safeSettlement = settlementDay.coerceIn(1, 31)
+
+            val db = dbHelper.writableDatabase
+            val existing = queryAccountById(db, id) ?: error("Credit card not found")
+            require(existing.isCreditCard && !existing.isDebt) { "Account is not a credit card" }
+            val resolvedPlannedId = plannedSettlementAccountId?.let { pid ->
+                val planAcc = queryAccountById(db, pid)
+                require(planAcc != null && planAcc.isActive && !planAcc.isDebt && !planAcc.isCreditCard) {
+                    "Planned settlement account must be an active regular account"
+                }
+                planAcc.id
+            }
+
+            val values = ContentValues().apply {
+                put(ExpenseDatabaseHelper.COL_NAME, cleanName)
+                put(ExpenseDatabaseHelper.COL_SHORT_NAME, cleanShort)
+                put(ExpenseDatabaseHelper.COL_CREDIT_LIMIT, scaledLimit.toPlainString())
+                put(ExpenseDatabaseHelper.COL_BILLING_DAY, safeBilling)
+                put(ExpenseDatabaseHelper.COL_SETTLEMENT_DAY, safeSettlement)
+                if (resolvedPlannedId != null) {
+                    put(ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID, resolvedPlannedId)
+                } else {
+                    putNull(ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID)
+                }
+            }
+            db.update(
+                ExpenseDatabaseHelper.TABLE_ACCOUNTS,
+                values,
+                "${ExpenseDatabaseHelper.COL_ID} = ?",
+                arrayOf(id.toString())
+            )
+            queryAccountsWithBalances(db).firstOrNull { it.id == id } ?: error("Credit card not found")
+        }
+    }
+
+    override suspend fun setCreditCardPlannedAccount(
+        cardAccountId: Long,
+        plannedAccountId: Long?
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val db = dbHelper.writableDatabase
+            val card = queryAccountById(db, cardAccountId) ?: error("Credit card not found")
+            require(card.isCreditCard && !card.isDebt) { "Account is not a credit card" }
+            val resolvedPlannedId = plannedAccountId?.let { pid ->
+                val planAcc = queryAccountById(db, pid)
+                require(planAcc != null && planAcc.isActive && !planAcc.isDebt && !planAcc.isCreditCard) {
+                    "Planned settlement account must be an active regular account"
+                }
+                planAcc.id
+            }
+            val values = ContentValues().apply {
+                if (resolvedPlannedId != null) {
+                    put(ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID, resolvedPlannedId)
+                } else {
+                    putNull(ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID)
+                }
+            }
+            db.update(
+                ExpenseDatabaseHelper.TABLE_ACCOUNTS,
+                values,
+                "${ExpenseDatabaseHelper.COL_ID} = ?",
+                arrayOf(cardAccountId.toString())
+            )
+            Unit
+        }
+    }
+
+    override suspend fun settleCreditCard(
+        cardAccountId: Long,
+        fromAccountId: Long,
+        amount: BigDecimal,
+        note: String?,
+        createdAt: Instant
+    ): Result<Transaction> = withContext(ioDispatcher) {
+        runCatching {
+            val scaledAmount = amount.setScale(2, RoundingMode.HALF_UP)
+            require(scaledAmount > BigDecimal.ZERO) { "Settlement amount must be greater than zero" }
+            require(cardAccountId != fromAccountId) { "Select a different account to settle from" }
+
+            val db = dbHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                val card = queryAccountById(db, cardAccountId) ?: error("Credit card not found")
+                require(card.isCreditCard && card.isActive && !card.isDebt) {
+                    "Select an active credit card to settle"
+                }
+                val funding = queryAccountById(db, fromAccountId) ?: error("Funding account not found")
+                require(!funding.isDebt && !funding.isCreditCard && funding.isActive) {
+                    "Select an active regular wallet or bank account to pay from"
+                }
+
+                val cardDue = queryCreditCardUsedBalance(db, card.id)
+                require(cardDue > BigDecimal.ZERO) { "This credit card has no unsettled amount" }
+                require(scaledAmount <= cardDue) {
+                    "Settlement exceeds unsettled card balance (${cardDue.toPlainString()})"
+                }
+
+                val tx = insertTransactionInDb(
+                    db = db,
+                    type = TransactionType.CREDIT_CARD_SETTLEMENT,
+                    amount = scaledAmount,
+                    tagOrSource = "Card Bill · ${card.name}",
+                    note = note?.trim()?.takeIf { it.isNotEmpty() },
+                    accountId = funding.id,
+                    targetAccountId = card.id,
+                    createdAt = createdAt
+                )
+                db.setTransactionSuccessful()
+                tx
+            } finally {
+                db.endTransaction()
+            }
+        }
+    }
+
+    override suspend fun processDueCreditCardReminders(today: LocalDate): Result<List<CreditCardReminder>> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val db = dbHelper.writableDatabase
+                val accounts = queryAccountsWithBalances(db)
+                val alreadySent = HashSet<String>()
+                db.rawQuery(
+                    """
+                    SELECT ${ExpenseDatabaseHelper.COL_ACCOUNT_ID},
+                           ${ExpenseDatabaseHelper.COL_SETTLEMENT_DATE},
+                           ${ExpenseDatabaseHelper.COL_DAYS_BEFORE}
+                    FROM ${ExpenseDatabaseHelper.TABLE_CREDIT_CARD_REMINDERS}
+                    """.trimIndent(),
+                    null
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val accId = cursor.getLong(0)
+                        val date = LocalDate.parse(cursor.getString(1))
+                        val days = cursor.getInt(2)
+                        alreadySent.add(CreditCardScheduleEvaluator.reminderStorageKey(accId, date, days))
+                    }
+                }
+
+                val dueReminders = CreditCardScheduleEvaluator.evaluateReminders(
+                    accounts = accounts,
+                    alreadySentKeys = alreadySent,
+                    today = today
+                )
+
+                if (dueReminders.isNotEmpty()) {
+                    val nowMs = System.currentTimeMillis()
+                    db.beginTransaction()
+                    try {
+                        for (rem in dueReminders) {
+                            val values = ContentValues().apply {
+                                put(ExpenseDatabaseHelper.COL_ACCOUNT_ID, rem.accountId)
+                                put(ExpenseDatabaseHelper.COL_SETTLEMENT_DATE, rem.settlementDate.toString())
+                                put(ExpenseDatabaseHelper.COL_DAYS_BEFORE, rem.daysRemaining)
+                                put(ExpenseDatabaseHelper.COL_CREATED_AT, nowMs)
+                            }
+                            db.insertWithOnConflict(
+                                ExpenseDatabaseHelper.TABLE_CREDIT_CARD_REMINDERS,
+                                null,
+                                values,
+                                SQLiteDatabase.CONFLICT_IGNORE
+                            )
+                        }
+                        db.setTransactionSuccessful()
+                    } finally {
+                        db.endTransaction()
+                    }
+                }
+                dueReminders
+            }
+        }
+
+    private fun nextRegularAccountSerial(db: SQLiteDatabase): Int {
+        return db.rawQuery(
+            """
+            SELECT COALESCE(MAX(${ExpenseDatabaseHelper.COL_SERIAL_NUMBER}), 0) + 1
+            FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS}
+            WHERE ${ExpenseDatabaseHelper.COL_IS_DEBT} = 0
+            """.trimIndent(),
+            null
+        ).use { c -> if (c.moveToFirst()) c.getInt(0).coerceAtLeast(1) else 1 }
+    }
+
+    private fun hasActiveDefaultRegularAccount(db: SQLiteDatabase): Boolean {
+        return db.rawQuery(
+            """
+            SELECT COUNT(*) FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS}
+            WHERE ${ExpenseDatabaseHelper.COL_IS_DEFAULT} = 1
+              AND ${ExpenseDatabaseHelper.COL_IS_ACTIVE} = 1
+              AND ${ExpenseDatabaseHelper.COL_IS_DEBT} = 0
+            """.trimIndent(),
+            null
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) > 0 else false }
+    }
 
     override suspend fun setDefaultAccount(id: Long): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
@@ -1017,14 +1356,25 @@ class SqliteExpenseRepository(
                     require(!target.isDebt) { "Built-in Debt Account remains permanently active" }
 
                     if (!isActive) {
-                        val otherActiveRegular = queryRawAccounts(db)
+                        val allRegular = queryRawAccounts(db)
                             .filter { !it.isDebt && it.isActive && it.id != id }
-                        require(otherActiveRegular.isNotEmpty()) {
+                        require(allRegular.isNotEmpty()) {
                             "At least one regular account must remain active"
+                        }
+                        if (!target.isCreditCard) {
+                            val otherActiveFunding = allRegular.filter { !it.isCreditCard }
+                            require(otherActiveFunding.isNotEmpty()) {
+                                "At least one regular non-card wallet must remain active"
+                            }
                         }
 
                         db.execSQL(
                             "UPDATE ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} SET ${ExpenseDatabaseHelper.COL_IS_ACTIVE} = 0 WHERE ${ExpenseDatabaseHelper.COL_ID} = ?",
+                            arrayOf(id)
+                        )
+                        // Clear any planned settlement link pointing to this deactivated account
+                        db.execSQL(
+                            "UPDATE ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} SET ${ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID} = NULL WHERE ${ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID} = ?",
                             arrayOf(id)
                         )
                         // Pause any recurring transactions linked to the deactivated account
@@ -1034,9 +1384,10 @@ class SqliteExpenseRepository(
                         )
                         if (target.isDefault) {
                             db.execSQL("UPDATE ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} SET ${ExpenseDatabaseHelper.COL_IS_DEFAULT} = 0")
+                            val fallbackDefault = allRegular.firstOrNull { !it.isCreditCard } ?: allRegular.first()
                             db.execSQL(
                                 "UPDATE ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} SET ${ExpenseDatabaseHelper.COL_IS_DEFAULT} = 1 WHERE ${ExpenseDatabaseHelper.COL_ID} = ?",
-                                arrayOf(otherActiveRegular.first().id)
+                                arrayOf(fallbackDefault.id)
                             )
                         }
                     } else {
@@ -1103,6 +1454,11 @@ class SqliteExpenseRepository(
                     require(remainingActive.isNotEmpty()) {
                         "At least one active wallet must remain"
                     }
+                    if (!target.isCreditCard) {
+                        require(remainingActive.any { !it.isCreditCard }) {
+                            "At least one active regular funding wallet must remain"
+                        }
+                    }
                 }
 
                 val txCount = db.rawQuery(
@@ -1116,6 +1472,15 @@ class SqliteExpenseRepository(
                 require(txCount == 0) { "Remove transactions in this wallet before deleting it" }
 
                 val wasDefault = target.isDefault
+                db.execSQL(
+                    "UPDATE ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} SET ${ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID} = NULL WHERE ${ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID} = ?",
+                    arrayOf(id)
+                )
+                db.delete(
+                    ExpenseDatabaseHelper.TABLE_CREDIT_CARD_REMINDERS,
+                    "${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = ?",
+                    arrayOf(id.toString())
+                )
                 db.delete(
                     ExpenseDatabaseHelper.TABLE_RECURRING_TRANSACTIONS,
                     "${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = ?",
@@ -1127,7 +1492,8 @@ class SqliteExpenseRepository(
                     arrayOf(id.toString())
                 )
                 if (wasDefault) {
-                    val fallback = regularAccounts.firstOrNull { it.isActive && it.id != id }
+                    val fallback = regularAccounts.firstOrNull { it.isActive && !it.isCreditCard && it.id != id }
+                        ?: regularAccounts.firstOrNull { it.isActive && it.id != id }
                         ?: regularAccounts.firstOrNull { it.id != id }
                     if (fallback != null) {
                         db.execSQL(
@@ -1174,6 +1540,22 @@ class SqliteExpenseRepository(
         }
     }
 
+    private fun Cursor.toRawAccount(): Account = Account(
+        id = getLong(0),
+        serialNumber = getInt(1),
+        name = getString(2),
+        shortName = getString(3),
+        isDefault = getInt(4) == 1,
+        isActive = getInt(5) == 1,
+        isDebt = getInt(6) == 1,
+        isCreditCard = getInt(7) == 1,
+        creditLimit = if (isNull(8)) null else getString(8).toBigDecimalOrNull()?.setScale(2, RoundingMode.HALF_UP),
+        billingDay = if (isNull(9)) null else getInt(9),
+        settlementDay = if (isNull(10)) null else getInt(10),
+        plannedSettlementAccountId = if (isNull(11)) null else getLong(11),
+        createdAt = Instant.ofEpochMilli(getLong(12))
+    )
+
     private fun queryRawAccounts(db: SQLiteDatabase): List<Account> {
         val sql = """
             SELECT ${ExpenseDatabaseHelper.COL_ID},
@@ -1183,6 +1565,11 @@ class SqliteExpenseRepository(
                    ${ExpenseDatabaseHelper.COL_IS_DEFAULT},
                    ${ExpenseDatabaseHelper.COL_IS_ACTIVE},
                    ${ExpenseDatabaseHelper.COL_IS_DEBT},
+                   ${ExpenseDatabaseHelper.COL_IS_CREDIT_CARD},
+                   ${ExpenseDatabaseHelper.COL_CREDIT_LIMIT},
+                   ${ExpenseDatabaseHelper.COL_BILLING_DAY},
+                   ${ExpenseDatabaseHelper.COL_SETTLEMENT_DAY},
+                   ${ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID},
                    ${ExpenseDatabaseHelper.COL_CREATED_AT}
             FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS}
             ORDER BY ${ExpenseDatabaseHelper.COL_IS_DEBT} ASC,
@@ -1192,18 +1579,7 @@ class SqliteExpenseRepository(
         return db.rawQuery(sql, null).use { cursor ->
             val list = ArrayList<Account>(cursor.count)
             while (cursor.moveToNext()) {
-                list.add(
-                    Account(
-                        id = cursor.getLong(0),
-                        serialNumber = cursor.getInt(1),
-                        name = cursor.getString(2),
-                        shortName = cursor.getString(3),
-                        isDefault = cursor.getInt(4) == 1,
-                        isActive = cursor.getInt(5) == 1,
-                        isDebt = cursor.getInt(6) == 1,
-                        createdAt = Instant.ofEpochMilli(cursor.getLong(7))
-                    )
-                )
+                list.add(cursor.toRawAccount())
             }
             list
         }
@@ -1218,32 +1594,25 @@ class SqliteExpenseRepository(
                    ${ExpenseDatabaseHelper.COL_IS_DEFAULT},
                    ${ExpenseDatabaseHelper.COL_IS_ACTIVE},
                    ${ExpenseDatabaseHelper.COL_IS_DEBT},
+                   ${ExpenseDatabaseHelper.COL_IS_CREDIT_CARD},
+                   ${ExpenseDatabaseHelper.COL_CREDIT_LIMIT},
+                   ${ExpenseDatabaseHelper.COL_BILLING_DAY},
+                   ${ExpenseDatabaseHelper.COL_SETTLEMENT_DAY},
+                   ${ExpenseDatabaseHelper.COL_PLANNED_SETTLEMENT_ACCOUNT_ID},
                    ${ExpenseDatabaseHelper.COL_CREATED_AT}
             FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS}
             WHERE ${ExpenseDatabaseHelper.COL_ID} = ?
         """.trimIndent()
         return db.rawQuery(sql, arrayOf(id.toString())).use { cursor ->
-            if (cursor.moveToFirst()) {
-                Account(
-                    id = cursor.getLong(0),
-                    serialNumber = cursor.getInt(1),
-                    name = cursor.getString(2),
-                    shortName = cursor.getString(3),
-                    isDefault = cursor.getInt(4) == 1,
-                    isActive = cursor.getInt(5) == 1,
-                    isDebt = cursor.getInt(6) == 1,
-                    createdAt = Instant.ofEpochMilli(cursor.getLong(7))
-                )
-            } else {
-                null
-            }
+            if (cursor.moveToFirst()) cursor.toRawAccount() else null
         }
     }
 
     private fun ensureDefaultAccount(db: SQLiteDatabase): Account {
         val regular = queryRawAccounts(db).filter { !it.isDebt }
         if (regular.isNotEmpty()) {
-            return regular.firstOrNull { it.isActive && it.isDefault }
+            return regular.firstOrNull { it.isActive && !it.isCreditCard && it.isDefault }
+                ?: regular.firstOrNull { it.isActive && !it.isCreditCard }
                 ?: regular.firstOrNull { it.isActive }
                 ?: regular.first()
         }
@@ -1514,7 +1883,7 @@ class SqliteExpenseRepository(
                 if (direction == DebtDirection.LENT) {
                     val resolvedAccId = accountId ?: error("Select a wallet or bank account to lend from")
                     val acc = queryAccountById(db, resolvedAccId) ?: error("Wallet not found")
-                    require(!acc.isDebt && acc.isActive) {
+                    require(!acc.isDebt && !acc.isCreditCard && acc.isActive) {
                         "Select an active regular wallet or bank account to lend from"
                     }
                     lendAccount = acc
@@ -1644,7 +2013,7 @@ class SqliteExpenseRepository(
                 }
 
                 val targetWallet = queryAccountById(db, accountId) ?: error("Account not found")
-                require(!targetWallet.isDebt && targetWallet.isActive) {
+                require(!targetWallet.isDebt && !targetWallet.isCreditCard && targetWallet.isActive) {
                     "Select an active regular wallet or bank account"
                 }
 
@@ -1796,6 +2165,7 @@ class SqliteExpenseRepository(
             val db = dbHelper.writableDatabase
             db.beginTransaction()
             try {
+                db.delete(ExpenseDatabaseHelper.TABLE_CREDIT_CARD_REMINDERS, null, null)
                 db.delete(ExpenseDatabaseHelper.TABLE_DEBT_REPAYMENTS, null, null)
                 db.delete(ExpenseDatabaseHelper.TABLE_DEBT_BORROWINGS, null, null)
                 db.delete(ExpenseDatabaseHelper.TABLE_TRANSACTIONS, null, null)
@@ -1854,6 +2224,11 @@ class SqliteExpenseRepository(
             val account = queryAccountById(db, accountId) ?: ensureDefaultAccount(db)
             require(account.isActive && !account.isDebt) {
                 "Recurring transactions can only be added to active regular accounts"
+            }
+            if (type == TransactionType.INCOME) {
+                require(!account.isCreditCard) {
+                    "Recurring income cannot target a credit card account"
+                }
             }
 
             val values = ContentValues().apply {
