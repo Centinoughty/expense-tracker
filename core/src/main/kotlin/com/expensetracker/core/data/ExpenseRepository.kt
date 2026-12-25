@@ -12,6 +12,7 @@ import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.RecurringProcessResult
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.Transaction
+import com.expensetracker.core.model.TransactionCursor
 import com.expensetracker.core.model.TransactionPage
 import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.model.UserSettings
@@ -48,7 +49,7 @@ interface ExpenseRepository {
     ): Result<Transaction>
 
     suspend fun getTransactionsPage(
-        page: Int,
+        cursor: TransactionCursor? = null,
         pageSize: Int = DEFAULT_PAGE_SIZE,
         typeFilter: TransactionType? = null,
         searchQuery: String? = null,
@@ -63,6 +64,15 @@ interface ExpenseRepository {
         pageSize: Int = ANALYTICS_FETCH_PAGE_SIZE
     ): Result<List<Transaction>>
 
+    suspend fun updateTransaction(
+        id: Long,
+        amount: BigDecimal,
+        accountId: Long,
+        targetAccountId: Long? = null,
+        tagOrSource: String? = null,
+        note: String? = null,
+        createdAt: Instant
+    ): Result<Transaction>
     suspend fun deleteTransaction(id: Long): Result<Unit>
 
     // Categories (separate for Expense & Income)
@@ -113,6 +123,11 @@ interface ExpenseRepository {
     suspend fun reorderAccounts(orderedIds: List<Long>): Result<Unit>
     suspend fun deleteAccount(id: Long): Result<Unit>
     suspend fun getTransactionsForAccount(accountId: Long, limit: Int = ANALYTICS_FETCH_PAGE_SIZE): Result<List<Transaction>>
+    suspend fun getTransactionsForAccountPage(
+        accountId: Long,
+        cursor: TransactionCursor? = null,
+        pageSize: Int = ACCOUNT_HISTORY_INITIAL_PAGE_SIZE
+    ): Result<TransactionPage>
 
     // Built-in Debt Account borrowings, lendings, and repayments
     suspend fun getDebtBorrowings(): Result<List<DebtBorrowing>>
@@ -151,13 +166,17 @@ interface ExpenseRepository {
         zoneId: ZoneId = ZoneId.systemDefault()
     ): Result<RecurringProcessResult>
 
-    // User profile settings & full reset
+    // User profile settings & backup/reset
     suspend fun getUserSettings(): Result<UserSettings>
     suspend fun saveUserSettings(settings: UserSettings): Result<UserSettings>
+    suspend fun isDatabaseEmpty(): Result<Boolean>
+    suspend fun importDatabaseFromFile(sourcePath: String): Result<Unit>
     suspend fun deleteAllData(): Result<Unit>
 
     companion object {
-        const val DEFAULT_PAGE_SIZE = 20
+        const val DEFAULT_PAGE_SIZE = 50
+        const val ACCOUNT_HISTORY_INITIAL_PAGE_SIZE = 50
+        const val ACCOUNT_HISTORY_NEXT_PAGE_SIZE = 10
         const val ANALYTICS_FETCH_PAGE_SIZE = 200
     }
 }

@@ -78,4 +78,18 @@ class InputValidatorTest {
         assertTrue(InputValidator.validateAmount("10000000") is ValidationResult.Invalid)
         assertTrue(InputValidator.validateAmount("10000000.00") is ValidationResult.Invalid)
     }
+
+    @Test
+    fun `filterDecimalInput prevents leading zero pairs and leading zero prefixes while allowing decimals and 100`() {
+        assertEquals("0", InputValidator.filterDecimalInput("00"))
+        assertEquals("0.5", InputValidator.filterDecimalInput("00.5"))
+        assertEquals("0.50", InputValidator.filterDecimalInput("0.50"))
+        assertEquals("5", InputValidator.filterDecimalInput("05"))
+        assertEquals("50", InputValidator.filterDecimalInput("0050"))
+        assertEquals("100", InputValidator.filterDecimalInput("100"))
+        assertEquals("100.00", InputValidator.filterDecimalInput("100.00"))
+        assertEquals("10+0", InputValidator.filterDecimalInput("10+00"))
+        assertEquals("10+5", InputValidator.filterDecimalInput("10+05"))
+        assertEquals("10+0.25", InputValidator.filterDecimalInput("10+0.25"))
+    }
 }

@@ -77,7 +77,7 @@ object CreditCardScheduleEvaluator {
             val plannedName = card.plannedSettlementAccountId
                 ?.let { accountsById[it] }
                 ?.takeIf { !it.isDebt && !it.isCreditCard }
-                ?.let { "#${it.serialNumber} ${it.name}" }
+                ?.let { "${it.serialNumber}. ${it.name}" }
 
             reminders.add(
                 CreditCardReminder(

@@ -100,7 +100,7 @@ class CreditCardScheduleEvaluatorTest {
             assertEquals(1, due.size)
             assertEquals(unpaidCard.id, due.first().accountId)
             assertEquals(expectedDays, due.first().daysRemaining)
-            assertEquals("#1 Salary Bank", due.first().plannedSettlementAccountName)
+            assertEquals("1. Salary Bank", due.first().plannedSettlementAccountName)
 
             sentKeys.add(due.first().key)
             // Re-evaluating the same day must not duplicate

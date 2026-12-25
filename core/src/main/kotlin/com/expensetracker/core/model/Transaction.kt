@@ -154,9 +154,14 @@ data class Transaction(
     val createdAt: Instant = Instant.now()
 )
 
+data class TransactionCursor(
+    val createdAtEpochMs: Long,
+    val id: Long
+)
+
 data class TransactionPage(
     val items: List<Transaction>,
-    val page: Int,
+    val nextCursor: TransactionCursor?,
     val pageSize: Int,
     val hasMore: Boolean,
     val totalCount: Int

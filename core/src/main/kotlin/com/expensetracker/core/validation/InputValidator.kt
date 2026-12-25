@@ -19,12 +19,15 @@ object InputValidator {
     private val PHONE_PATTERN = Regex("^[+0-9()\\-\\s]*$")
 
     fun validateAmount(rawInput: String): ValidationResult<BigDecimal> {
-        val cleaned = rawInput.trim().replace(",", "")
+        val cleaned = AmountExpressionEvaluator.normalizeOperators(rawInput)
         if (cleaned.isEmpty()) {
             return ValidationResult.Invalid("Please enter an amount")
         }
-        val parsed = cleaned.toBigDecimalOrNull()
-            ?: return ValidationResult.Invalid("Enter a valid numeric amount")
+        val evalResult = AmountExpressionEvaluator.evaluate(cleaned)
+        if (evalResult is ValidationResult.Invalid) {
+            return evalResult
+        }
+        val parsed = (evalResult as ValidationResult.Valid).value
 
         if (parsed <= BigDecimal.ZERO) {
             return ValidationResult.Invalid("Amount must be greater than zero")
@@ -38,36 +41,118 @@ object InputValidator {
     }
 
     /**
-     * Filters live decimal input to allow at most 2 digits after the decimal point
-     * and a maximum value of 9,999,999.99.
+     * Filters live decimal or inline math expression input (`+`, `-`, `*`, `/`, `%`, `(`, `)`)
+     * while enforcing at most 7 integer digits and 2 decimal digits per number token.
      */
     fun filterDecimalInput(rawInput: String): String {
+        val normalized = AmountExpressionEvaluator.normalizeOperators(rawInput)
         val result = StringBuilder()
         var hasDot = false
         var integerDigits = 0
         var decimalDigits = 0
+        var openParens = 0
 
-        for (ch in rawInput) {
+        fun lastChar(): Char? = if (result.isEmpty()) null else result[result.length - 1]
+        fun isBinaryOp(c: Char): Boolean = c == '+' || c == '-' || c == '*' || c == '/'
+
+        for (ch in normalized) {
             when {
                 ch.isDigit() -> {
+                    val last = lastChar()
+                    if (last == ')' || last == '%') continue
+                    if (!hasDot && integerDigits == 1 && last == '0') {
+                        if (ch == '0') {
+                            // Prevent two zeroes before decimal point (e.g. "00" or "00.5")
+                            continue
+                        } else {
+                            // Replace standalone leading '0' with non-zero digit (e.g. "05" -> "5")
+                            result.setCharAt(result.length - 1, ch)
+                            continue
+                        }
+                    }
                     if (!hasDot && integerDigits >= MAX_INTEGER_DIGITS) continue
                     if (hasDot && decimalDigits >= MAX_DECIMAL_DIGITS) continue
 
-                    val candidate = result.toString() + ch
-                    val parsed = candidate.toBigDecimalOrNull() ?: continue
-                    if (parsed > MAX_AMOUNT) continue
+                    // Enforce ceiling on standalone plain numbers
+                    if (!AmountExpressionEvaluator.containsOperator(result.toString())) {
+                        val parsed = (result.toString() + ch).toBigDecimalOrNull() ?: continue
+                        if (parsed > MAX_AMOUNT) continue
+                    }
 
                     result.append(ch)
                     if (hasDot) decimalDigits++ else integerDigits++
                 }
 
                 ch == '.' && !hasDot -> {
-                    if (result.isEmpty()) {
-                        result.append('0')
+                    val last = lastChar()
+                    if (last == ')' || last == '%') continue
+                    if (last == null || isBinaryOp(last) || last == '(') {
+                        result.append("0.")
                         integerDigits = 1
+                    } else {
+                        result.append('.')
                     }
-                    result.append('.')
                     hasDot = true
+                    decimalDigits = 0
+                }
+
+                isBinaryOp(ch) -> {
+                    val last = lastChar()
+                    if (last == null || last == '(') {
+                        if (ch == '-') {
+                            result.append('-')
+                            hasDot = false
+                            integerDigits = 0
+                            decimalDigits = 0
+                        }
+                    } else if (isBinaryOp(last)) {
+                        // Replace trailing binary operator instead of duplicating (except leading '-')
+                        if (result.length > 1 && result[result.length - 2] != '(') {
+                            result.setCharAt(result.length - 1, ch)
+                        }
+                    } else if (last == '.') {
+                        result.append('0').append(ch)
+                        hasDot = false
+                        integerDigits = 0
+                        decimalDigits = 0
+                    } else {
+                        result.append(ch)
+                        hasDot = false
+                        integerDigits = 0
+                        decimalDigits = 0
+                    }
+                }
+
+                ch == '%' -> {
+                    val last = lastChar()
+                    if (last != null && (last.isDigit() || last == ')')) {
+                        result.append('%')
+                        hasDot = false
+                        integerDigits = 0
+                        decimalDigits = 0
+                    }
+                }
+
+                ch == '(' -> {
+                    val last = lastChar()
+                    if (last == null || isBinaryOp(last) || last == '(') {
+                        result.append('(')
+                        openParens++
+                        hasDot = false
+                        integerDigits = 0
+                        decimalDigits = 0
+                    }
+                }
+
+                ch == ')' -> {
+                    val last = lastChar()
+                    if (openParens > 0 && last != null && (last.isDigit() || last == ')' || last == '%')) {
+                        result.append(')')
+                        openParens--
+                        hasDot = false
+                        integerDigits = 0
+                        decimalDigits = 0
+                    }
                 }
             }
         }
