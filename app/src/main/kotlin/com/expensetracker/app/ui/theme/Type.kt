@@ -5,6 +5,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.unit.sp
 import com.expensetracker.app.R
 
@@ -21,7 +22,8 @@ private val HeadingTextStyle = TextStyle(
     fontWeight = FontWeight.SemiBold,
     fontSize = 20.sp,
     lineHeight = 26.sp,
-    letterSpacing = (-0.2).sp
+    letterSpacing = (-0.2).sp,
+    lineBreak = LineBreak.Simple
 )
 
 private val BodyTextStyle = TextStyle(
@@ -29,7 +31,8 @@ private val BodyTextStyle = TextStyle(
     fontWeight = FontWeight.Normal,
     fontSize = 14.sp,
     lineHeight = 20.sp,
-    letterSpacing = 0.sp
+    letterSpacing = 0.sp,
+    lineBreak = LineBreak.Simple
 )
 
 private val BodyStrongTextStyle = BodyTextStyle.copy(

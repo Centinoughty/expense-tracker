@@ -83,6 +83,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
+import com.expensetracker.app.ui.components.AmountExpressionPreview
+import com.expensetracker.app.ui.components.filterAmountFieldValue
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.core.model.Account
 import com.expensetracker.app.ui.state.MainViewModel
@@ -99,7 +101,9 @@ import com.expensetracker.app.ui.theme.TextWhite
 fun QuickExpenseScreen(
     state: MainUiState,
     onAmountChanged: (String) -> Unit,
+    onEvaluateAmount: () -> Unit,
     onTagChanged: (String) -> Unit,
+    onNoteChanged: (String) -> Unit,
     onSubmitExpense: () -> Unit,
     onSelectAccount: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -109,15 +113,17 @@ fun QuickExpenseScreen(
 
     var amountSelection by remember { mutableStateOf(TextRange.Zero) }
     var tagSelection by remember { mutableStateOf(TextRange.Zero) }
+    var noteSelection by remember { mutableStateOf(TextRange.Zero) }
     var walletMenuExpanded by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.expenseAmountInput) {
         amountSelection = if (state.expenseAmountInput.isEmpty()) {
             TextRange.Zero
         } else {
+            val pos = state.expenseAmountInput.length
             TextRange(
-                amountSelection.start.coerceIn(0, state.expenseAmountInput.length),
-                amountSelection.end.coerceIn(0, state.expenseAmountInput.length)
+                amountSelection.start.coerceIn(0, pos),
+                amountSelection.end.coerceIn(0, pos)
             )
         }
     }
@@ -133,10 +139,21 @@ fun QuickExpenseScreen(
         }
     }
 
+    LaunchedEffect(state.expenseNoteInput) {
+        noteSelection = if (state.expenseNoteInput.isEmpty()) {
+            TextRange.Zero
+        } else {
+            TextRange(
+                noteSelection.start.coerceIn(0, state.expenseNoteInput.length),
+                noteSelection.end.coerceIn(0, state.expenseNoteInput.length)
+            )
+        }
+    }
+
     val amountFontSize = when {
         state.expenseAmountInput.length <= 6 -> 48.sp
-        state.expenseAmountInput.length <= 8 -> 38.sp
-        else -> 32.sp
+        state.expenseAmountInput.length <= 10 -> 36.sp
+        else -> 26.sp
     }
 
     val amountTextStyle = TextStyle(
@@ -183,7 +200,8 @@ fun QuickExpenseScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = TextMuted,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                     if (state.activeAccount.isCreditCard) {
                         Surface(
@@ -194,6 +212,8 @@ fun QuickExpenseScreen(
                                 text = "Card",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = AccentBlueText,
+                                maxLines = 1,
+                                softWrap = false,
                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
@@ -259,19 +279,9 @@ fun QuickExpenseScreen(
                             selection = amountSelection
                         ),
                         onValueChange = { newValue ->
-                            val wasEmpty = state.expenseAmountInput.isEmpty()
-                            val filtered = MainViewModel.filterDecimalInput(newValue.text)
-                            amountSelection = if (wasEmpty && newValue.text.startsWith(".")) {
-                                TextRange(filtered.length)
-                            } else if (filtered != newValue.text) {
-                                TextRange(filtered.length)
-                            } else {
-                                TextRange(
-                                    newValue.selection.start.coerceIn(0, filtered.length),
-                                    newValue.selection.end.coerceIn(0, filtered.length)
-                                )
-                            }
-                            onAmountChanged(filtered)
+                            val updated = filterAmountFieldValue(newValue, state.expenseAmountInput)
+                            amountSelection = updated.selection
+                            onAmountChanged(updated.text)
                         },
                         modifier = Modifier
                             .matchParentSize()
@@ -285,13 +295,26 @@ fun QuickExpenseScreen(
                             imeAction = ImeAction.Next
                         ),
                         keyboardActions = KeyboardActions(
-                            onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                            onNext = {
+                                onEvaluateAmount()
+                                focusManager.moveFocus(FocusDirection.Down)
+                            }
                         )
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            AmountExpressionPreview(
+                rawInput = state.expenseAmountInput,
+                currencySymbol = state.userSettings.currencySymbol,
+                onApplyEvaluated = { evaluatedText ->
+                    amountSelection = TextRange(evaluatedText.length)
+                    onAmountChanged(evaluatedText)
+                },
+                modifier = Modifier.padding(top = 4.dp)
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
 
             // Centered small borderless tag input (>= 44dp touch height)
             Box(
@@ -331,6 +354,57 @@ fun QuickExpenseScreen(
                     cursorBrush = SolidColor(AccentBlue),
                     keyboardOptions = KeyboardOptions(
                         capitalization = KeyboardCapitalization.None,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                    )
+                )
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            // Centered optional note field for searchable transaction notes
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 140.dp, max = 260.dp)
+                    .defaultMinSize(minHeight = 40.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (state.expenseNoteInput.isEmpty()) {
+                    Text(
+                        text = "add note (optional)",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            color = TextMuted.copy(alpha = 0.78f),
+                            textAlign = TextAlign.Center
+                        ),
+                        maxLines = 1
+                    )
+                }
+                BasicTextField(
+                    value = TextFieldValue(
+                        text = state.expenseNoteInput,
+                        selection = noteSelection
+                    ),
+                    onValueChange = { newValue ->
+                        val cleaned = newValue.text.replace("\n", " ").take(255)
+                        noteSelection = TextRange(
+                            newValue.selection.start.coerceIn(0, cleaned.length),
+                            newValue.selection.end.coerceIn(0, cleaned.length)
+                        )
+                        onNoteChanged(cleaned)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .semantics { contentDescription = "Expense note" },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = TextWhite,
+                        textAlign = TextAlign.Center
+                    ),
+                    singleLine = true,
+                    cursorBrush = SolidColor(AccentBlue),
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Sentences,
                         imeAction = ImeAction.Done
                     ),
                     keyboardActions = KeyboardActions(

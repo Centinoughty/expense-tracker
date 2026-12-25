@@ -2,9 +2,13 @@ package com.expensetracker.app
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.DocumentsContract
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -62,11 +66,12 @@ import com.expensetracker.app.ui.state.ProfileSubPage
 import com.expensetracker.app.ui.theme.DarkCardSurface
 import com.expensetracker.app.ui.theme.ExpenseTrackerTheme
 import com.expensetracker.app.ui.theme.TextWhite
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    internal var awaitingExternalPickerResult = false
 
     private val viewModel: MainViewModel by viewModels {
         val app = application as ExpenseTrackerApp
@@ -89,12 +94,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        viewModel.checkInactivityAndLock()
+        if (awaitingExternalPickerResult) {
+            awaitingExternalPickerResult = false
+            viewModel.recordUserActivity()
+        } else {
+            viewModel.checkInactivityAndLock()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!awaitingExternalPickerResult && !isChangingConfigurations) {
+            viewModel.onAppBackgrounded()
+        }
     }
 
     override fun onUserInteraction() {
         super.onUserInteraction()
         viewModel.recordUserActivity()
+    }
+}
+
+private class OpenBackupDocumentContract : ActivityResultContracts.OpenDocument() {
+    override fun createIntent(context: Context, input: Array<String>): Intent {
+        return super.createIntent(context, input).apply {
+            val initialUri = Uri.parse(
+                "content://com.android.externalstorage.documents/document/primary%3ADownload%2Fexpense-tracker"
+            )
+            putExtra(DocumentsContract.EXTRA_INITIAL_URI, initialUri)
+        }
     }
 }
 
@@ -157,6 +185,7 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
 
     fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+            (activity as? MainActivity)?.awaitingExternalPickerResult = true
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
@@ -176,6 +205,7 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
             viewModel.setExportingBackup(false)
             result.fold(
                 onSuccess = { savedPath ->
+                    viewModel.markBackupExported()
                     viewModel.notifyMessage("Backup saved to $savedPath")
                 },
                 onFailure = { err ->
@@ -206,8 +236,39 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
             if (hasPermission) {
                 performBackupExport()
             } else {
+                (activity as? MainActivity)?.awaitingExternalPickerResult = true
                 storagePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             }
+        }
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = OpenBackupDocumentContract()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        coroutineScope.launch {
+            viewModel.setImportingBackup(true)
+            val stagedResult = DatabaseBackupExporter.stageImportFromUri(context, uri)
+            stagedResult.fold(
+                onSuccess = { stagedFile ->
+                    try {
+                        viewModel.importBackupFromFile(stagedFile.absolutePath)
+                    } finally {
+                        runCatching { stagedFile.delete() }
+                    }
+                },
+                onFailure = { err ->
+                    viewModel.setImportingBackup(false)
+                    viewModel.notifyMessage(err.message ?: "Unable to read selected backup file")
+                }
+            )
+        }
+    }
+
+    fun triggerBackupImport() {
+        viewModel.requestBackupImport {
+            (activity as? MainActivity)?.awaitingExternalPickerResult = true
+            importBackupLauncher.launch(arrayOf("*/*"))
         }
     }
 
@@ -251,20 +312,11 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
         }
     }
 
-    LaunchedEffect(state.isAppLocked) {
-        if (!state.isAppLocked) {
-            while (true) {
-                delay(15_000L)
-                viewModel.checkInactivityAndLock()
-            }
-        }
-    }
-
     BackHandler(enabled = state.showDetailsView) {
         if (state.selectedDetailsTab == DetailsTab.PROFILE &&
             state.profileSubPage != ProfileSubPage.MENU
         ) {
-            viewModel.openProfileSubPage(ProfileSubPage.MENU)
+            viewModel.navigateBackFromProfileSubPage()
         } else {
             viewModel.setShowDetailsView(false)
         }
@@ -302,7 +354,9 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                     QuickExpenseScreen(
                         state = state,
                         onAmountChanged = viewModel::onExpenseAmountChanged,
+                        onEvaluateAmount = viewModel::evaluateExpenseAmountExpression,
                         onTagChanged = viewModel::onExpenseTagChanged,
+                        onNoteChanged = viewModel::onExpenseNoteChanged,
                         onSubmitExpense = viewModel::submitExpense,
                         onSelectAccount = viewModel::selectQuickAccount
                     )
@@ -317,10 +371,12 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         onTransactionSearchQueryChanged = viewModel::onTransactionSearchQueryChanged,
                         onDateFilterPresetSelected = viewModel::onDateFilterPresetSelected,
                         onCustomDateRangeSelected = viewModel::onCustomDateRangeSelected,
+                        onUpdateTransaction = viewModel::updateTransaction,
                         onDeleteTransaction = viewModel::deleteTransaction,
                         onLoadMoreTransactions = viewModel::loadNextTransactionsPage,
                         onIncomeAmountChanged = viewModel::onIncomeAmountChanged,
                         onIncomeSourceChanged = viewModel::onIncomeSourceChanged,
+                        onIncomeNoteChanged = viewModel::onIncomeNoteChanged,
                         onClearIncomeForm = viewModel::clearIncomeForm,
                         onSubmitIncomeToAccount = { accountId, onSuccess ->
                             viewModel.submitIncome(accountId = accountId, onSuccess = onSuccess)
@@ -344,9 +400,11 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                             }
                             viewModel.openProfileSubPage(subPage)
                         },
+                        onNavigateBackFromProfileSubPage = viewModel::navigateBackFromProfileSubPage,
                         onSaveUserName = viewModel::saveUserName,
                         onCurrencyChanged = viewModel::updateCurrencySymbol,
                         onPickProfileImage = {
+                            (activity as? MainActivity)?.awaitingExternalPickerResult = true
                             profilePhotoPickerLauncher.launch(
                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                             )
@@ -383,8 +441,12 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                         onSetDefaultAccount = viewModel::setDefaultAccount,
                         onSetAccountActive = viewModel::setAccountActive,
                         onMoveAccount = viewModel::moveAccount,
+                        onReorderAccounts = viewModel::reorderAccounts,
                         onDeleteAccount = viewModel::deleteAccount,
+                        onRequestDeleteAccount = viewModel::requestDeleteAccount,
+                        onDismissDeleteAccount = viewModel::dismissDeleteAccount,
                         onViewAccountDetails = viewModel::loadAccountDetails,
+                        onLoadMoreAccountDetails = viewModel::loadMoreAccountDetails,
                         onDismissAccountDetails = viewModel::clearAccountDetails,
                         onAddDebtBorrowing = viewModel::addDebtBorrowing,
                         onRecordDebtRepayment = viewModel::recordDebtRepayment,
@@ -438,6 +500,7 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                                 }
                             }
                         },
+                        onSetAutoLockTimeoutMs = viewModel::setAutoLockTimeoutMs,
                         onDeleteAllAppData = {
                             viewModel.deleteAllAppData(
                                 onBeforeReset = {
@@ -445,7 +508,8 @@ private fun ExpenseTrackerRoot(viewModel: MainViewModel) {
                                 }
                             )
                         },
-                        onExportBackup = ::triggerBackupExport
+                        onExportBackup = ::triggerBackupExport,
+                        onImportBackup = ::triggerBackupImport
                     )
                 }
             }

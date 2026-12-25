@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -31,6 +32,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,11 +73,13 @@ fun DetailsHubScreen(
     onTransactionSearchQueryChanged: (String) -> Unit,
     onDateFilterPresetSelected: (DateFilterPreset) -> Unit,
     onCustomDateRangeSelected: (LocalDate, LocalDate) -> Unit,
+    onUpdateTransaction: (Transaction, String, Long, Long?, String, String, LocalDate, (String) -> Unit, () -> Unit) -> Unit,
     onDeleteTransaction: (Transaction) -> Unit,
     onLoadMoreTransactions: () -> Unit,
     // Wallets / Money & Transfer callbacks
     onIncomeAmountChanged: (String) -> Unit,
     onIncomeSourceChanged: (String) -> Unit,
+    onIncomeNoteChanged: (String) -> Unit,
     onClearIncomeForm: () -> Unit,
     onSubmitIncomeToAccount: (Long, () -> Unit) -> Unit,
     onTransferBetweenWallets: (Long, Long, String, String?, () -> Unit) -> Unit,
@@ -88,6 +95,7 @@ fun DetailsHubScreen(
     onOpenBudgetManagement: () -> Unit,
     // Profile & management callbacks
     onOpenProfileSubPage: (ProfileSubPage) -> Unit,
+    onNavigateBackFromProfileSubPage: () -> Unit,
     onSaveUserName: (String) -> Unit,
     onCurrencyChanged: (String) -> Unit,
     onPickProfileImage: () -> Unit,
@@ -99,8 +107,12 @@ fun DetailsHubScreen(
     onSetDefaultAccount: (Long) -> Unit,
     onSetAccountActive: (Long, Boolean) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
+    onReorderAccounts: (List<Long>) -> Unit,
     onDeleteAccount: (Long) -> Unit,
+    onRequestDeleteAccount: (Account) -> Unit,
+    onDismissDeleteAccount: () -> Unit,
     onViewAccountDetails: (Account) -> Unit,
+    onLoadMoreAccountDetails: () -> Unit,
     onDismissAccountDetails: () -> Unit,
     onAddDebtBorrowing: (String, String, LocalDate, LocalDate?, String?, DebtDirection, Long?, () -> Unit) -> Unit,
     onRecordDebtRepayment: (Long, Long, String, LocalDate, String?, () -> Unit) -> Unit,
@@ -118,8 +130,10 @@ fun DetailsHubScreen(
     onSetSecurityPin: (String) -> Unit,
     onRemoveSecurityPin: () -> Unit,
     onRequestBiometricToggle: (Boolean) -> Unit,
+    onSetAutoLockTimeoutMs: (Long) -> Unit,
     onDeleteAllAppData: () -> Unit,
     onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isInProfileSubPage = state.selectedDetailsTab == DetailsTab.PROFILE &&
@@ -129,6 +143,9 @@ fun DetailsHubScreen(
     } else {
         state.selectedDetailsTab.title
     }
+    val moneyListState = rememberLazyListState()
+    var showAllMoneyWallets by remember { mutableStateOf(false) }
+    val analyticsScrollState = rememberScrollState()
     val profileMenuScrollState = rememberScrollState()
 
     Scaffold(
@@ -144,12 +161,12 @@ fun DetailsHubScreen(
                     navigationIcon = {
                         if (isInProfileSubPage) {
                             IconButton(
-                                onClick = { onOpenProfileSubPage(ProfileSubPage.MENU) },
+                                onClick = onNavigateBackFromProfileSubPage,
                                 modifier = Modifier.size(48.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Back to Profile",
+                                    contentDescription = "Back",
                                     tint = TextWhite
                                 )
                             }
@@ -220,8 +237,12 @@ fun DetailsHubScreen(
             when (state.selectedDetailsTab) {
                 DetailsTab.MONEY -> MoneyPage(
                     state = state,
+                    listState = moneyListState,
+                    showAllWallets = showAllMoneyWallets,
+                    onToggleShowAllWallets = { showAllMoneyWallets = !showAllMoneyWallets },
                     onIncomeAmountChanged = onIncomeAmountChanged,
                     onIncomeSourceChanged = onIncomeSourceChanged,
+                    onIncomeNoteChanged = onIncomeNoteChanged,
                     onClearIncomeForm = onClearIncomeForm,
                     onSubmitIncomeToAccount = onSubmitIncomeToAccount,
                     onTransferBetweenWallets = onTransferBetweenWallets,
@@ -234,12 +255,14 @@ fun DetailsHubScreen(
                     onSearchQueryChanged = onTransactionSearchQueryChanged,
                     onDateFilterPresetSelected = onDateFilterPresetSelected,
                     onCustomDateRangeSelected = onCustomDateRangeSelected,
+                    onUpdateTransaction = onUpdateTransaction,
                     onDeleteTransaction = onDeleteTransaction,
                     onLoadMore = onLoadMoreTransactions
                 )
 
                 DetailsTab.ANALYTICS -> AnalyticsPage(
                     state = state,
+                    scrollState = analyticsScrollState,
                     onSelectPeriod = onSelectAnalyticsPeriod,
                     onStepPeriod = onStepAnalyticsPeriod,
                     onSelectViewMode = onSelectAnalyticsViewMode,
@@ -264,8 +287,12 @@ fun DetailsHubScreen(
                     onSetDefaultAccount = onSetDefaultAccount,
                     onSetAccountActive = onSetAccountActive,
                     onMoveAccount = onMoveAccount,
+                    onReorderAccounts = onReorderAccounts,
                     onDeleteAccount = onDeleteAccount,
+                    onRequestDeleteAccount = onRequestDeleteAccount,
+                    onDismissDeleteAccount = onDismissDeleteAccount,
                     onViewAccountDetails = onViewAccountDetails,
+                    onLoadMoreAccountDetails = onLoadMoreAccountDetails,
                     onDismissAccountDetails = onDismissAccountDetails,
                     onAddDebtBorrowing = onAddDebtBorrowing,
                     onRecordDebtRepayment = onRecordDebtRepayment,
@@ -283,8 +310,10 @@ fun DetailsHubScreen(
                     onSetSecurityPin = onSetSecurityPin,
                     onRemoveSecurityPin = onRemoveSecurityPin,
                     onRequestBiometricToggle = onRequestBiometricToggle,
+                    onSetAutoLockTimeoutMs = onSetAutoLockTimeoutMs,
                     onDeleteAllAppData = onDeleteAllAppData,
-                    onExportBackup = onExportBackup
+                    onExportBackup = onExportBackup,
+                    onImportBackup = onImportBackup
                 )
             }
         }

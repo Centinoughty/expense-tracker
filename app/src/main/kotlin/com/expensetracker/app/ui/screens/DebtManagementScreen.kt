@@ -545,7 +545,7 @@ private fun DebtEntryItem(
                         append(formatExpandedLocalDate(entry.borrowDate))
                         if (entry.accountShortName != null) {
                             val prefix = if (isLent) "From" else "To"
-                            append(" · $prefix #${entry.accountSerialNumber} ${entry.accountShortName}")
+                            append(" · $prefix ${entry.accountSerialNumber}. ${entry.accountShortName}")
                         }
                         entry.dueDate?.let { append(" · Due ${formatExpandedLocalDate(it)}") }
                     },
@@ -570,7 +570,9 @@ private fun DebtEntryItem(
             Text(
                 text = entry.note!!,
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextMuted
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -668,22 +670,29 @@ private fun DebtEntryItem(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${formatExpandedLocalDate(rep.repaymentDate)} · #${rep.accountSerialNumber} ${rep.accountName} (${rep.accountShortName})",
+                                    text = "${formatExpandedLocalDate(rep.repaymentDate)} · ${rep.accountSerialNumber}. ${rep.accountName} (${rep.accountShortName})",
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = TextWhite
+                                    color = TextWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 if (!rep.note.isNullOrBlank()) {
                                     Text(
                                         text = rep.note!!,
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = TextMuted
+                                        color = TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = formatCurrency(rep.amount, currency),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = IncomeGreen
+                                color = IncomeGreen,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -718,18 +727,24 @@ private fun RepaymentHistoryRow(
                 Text(
                     text = "${repayment.sourceName} · ${if (direction == DebtDirection.LENT) "Lent Collection" else "Repayment"}",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = TextWhite
+                    color = TextWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "${formatExpandedLocalDate(repayment.repaymentDate)} · $actionPrefix #${repayment.accountSerialNumber} ${repayment.accountName} (${repayment.accountShortName})",
+                    text = "${formatExpandedLocalDate(repayment.repaymentDate)} · $actionPrefix ${repayment.accountSerialNumber}. ${repayment.accountName} (${repayment.accountShortName})",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = TextMuted
+                    color = TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (!repayment.note.isNullOrBlank()) {
                     Text(
                         text = repayment.note!!,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = TextMuted
+                        color = TextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -737,7 +752,9 @@ private fun RepaymentHistoryRow(
             Text(
                 text = formatCurrency(repayment.amount, currency),
                 style = MaterialTheme.typography.labelLarge,
-                color = IncomeGreen
+                color = IncomeGreen,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
@@ -920,8 +937,10 @@ private fun RecordDebtDialog(
                                 shape = RoundedCornerShape(10.dp),
                                 label = {
                                     Text(
-                                        text = "#${acc.serialNumber} ${acc.shortName} (${formatCurrency(acc.balance, currency)})",
-                                        style = MaterialTheme.typography.bodyMedium
+                                        text = "${acc.serialNumber}. ${acc.shortName} (${formatCurrency(acc.balance, currency)})",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 },
                                 colors = FilterChipDefaults.filterChipColors(
@@ -1185,8 +1204,10 @@ private fun RecordRepaymentDialog(
                             shape = RoundedCornerShape(10.dp),
                             label = {
                                 Text(
-                                    text = "#${acc.serialNumber} ${acc.shortName} (${formatCurrency(acc.balance, currency)})",
-                                    style = MaterialTheme.typography.bodyMedium
+                                    text = "${acc.serialNumber}. ${acc.shortName} (${formatCurrency(acc.balance, currency)})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
