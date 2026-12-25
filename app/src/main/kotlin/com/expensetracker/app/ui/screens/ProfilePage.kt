@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationEndReason
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -12,8 +13,13 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -41,10 +48,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DragHandle
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.PauseCircleOutline
 import androidx.compose.material.icons.rounded.Payments
@@ -62,6 +68,8 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -69,6 +77,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -80,10 +89,15 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -94,10 +108,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
@@ -106,11 +123,14 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.expensetracker.app.BuildConfig
 import com.expensetracker.app.ui.components.formatCurrency
 import com.expensetracker.app.ui.components.formatExpandedDate
 import com.expensetracker.app.ui.components.formatExpandedLocalDate
+import com.expensetracker.app.ui.state.AutoLockOptions
 import com.expensetracker.app.ui.state.MainUiState
 import com.expensetracker.app.ui.state.MainViewModel
 import com.expensetracker.app.ui.state.ProfileSubPage
@@ -137,9 +157,23 @@ import java.io.File
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
+import kotlinx.coroutines.launch
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import java.time.ZoneOffset
 
-private val CURRENCY_OPTIONS = listOf("₹", "$", "€", "£", "¥")
+private data class CurrencyDropdownOption(
+    val symbol: String,
+    val label: String
+)
+
+private val CURRENCY_OPTIONS = listOf(
+    CurrencyDropdownOption("₹", "Indian Rupee (INR)"),
+    CurrencyDropdownOption("$", "US Dollar (USD)"),
+    CurrencyDropdownOption("€", "Euro (EUR)"),
+    CurrencyDropdownOption("£", "British Pound (GBP)"),
+    CurrencyDropdownOption("¥", "Japanese Yen (JPY)")
+)
 
 @Composable
 fun ProfilePage(
@@ -161,8 +195,12 @@ fun ProfilePage(
     onSetDefaultAccount: (Long) -> Unit,
     onSetAccountActive: (Long, Boolean) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
+    onReorderAccounts: (List<Long>) -> Unit,
     onDeleteAccount: (Long) -> Unit,
+    onRequestDeleteAccount: (Account) -> Unit,
+    onDismissDeleteAccount: () -> Unit,
     onViewAccountDetails: (Account) -> Unit,
+    onLoadMoreAccountDetails: () -> Unit,
     onDismissAccountDetails: () -> Unit,
     // Debt management callbacks
     onAddDebtBorrowing: (String, String, LocalDate, LocalDate?, String?, DebtDirection, Long?, () -> Unit) -> Unit,
@@ -185,9 +223,11 @@ fun ProfilePage(
     onSetSecurityPin: (String) -> Unit,
     onRemoveSecurityPin: () -> Unit,
     onRequestBiometricToggle: (Boolean) -> Unit,
+    onSetAutoLockTimeoutMs: (Long) -> Unit,
     onDeleteAllAppData: () -> Unit,
-    // Database callback
+    // Database callbacks
     onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (state.profileSubPage) {
@@ -210,8 +250,12 @@ fun ProfilePage(
             onSetDefaultAccount = onSetDefaultAccount,
             onSetAccountActive = onSetAccountActive,
             onMoveAccount = onMoveAccount,
+            onReorderAccounts = onReorderAccounts,
             onDeleteAccount = onDeleteAccount,
+            onRequestDeleteAccount = onRequestDeleteAccount,
+            onDismissDeleteAccount = onDismissDeleteAccount,
             onViewAccountDetails = onViewAccountDetails,
+            onLoadMoreAccountDetails = onLoadMoreAccountDetails,
             onDismissAccountDetails = onDismissAccountDetails,
             onOpenDebtManagement = { onOpenSubPage(ProfileSubPage.DEBT) },
             modifier = modifier
@@ -261,6 +305,7 @@ fun ProfilePage(
             onSetSecurityPin = onSetSecurityPin,
             onRemoveSecurityPin = onRemoveSecurityPin,
             onRequestBiometricToggle = onRequestBiometricToggle,
+            onSetAutoLockTimeoutMs = onSetAutoLockTimeoutMs,
             onDeleteAllAppData = onDeleteAllAppData,
             modifier = modifier
         )
@@ -268,6 +313,7 @@ fun ProfilePage(
         ProfileSubPage.DATABASE -> LocalDatabaseSettingsScreen(
             state = state,
             onExportBackup = onExportBackup,
+            onImportBackup = onImportBackup,
             modifier = modifier
         )
     }
@@ -396,6 +442,11 @@ private fun ProfileMainScreen(
             ProfileLinkRow(
                 title = label,
                 icon = icon,
+                badgeText = if (subPage == ProfileSubPage.DATABASE && state.isBackupOverdue) {
+                    "Backup due"
+                } else {
+                    null
+                },
                 onClick = { onOpenSubPage(subPage) }
             )
         }
@@ -534,6 +585,7 @@ private fun ProfileMainScreen(
 private fun ProfileLinkRow(
     title: String,
     icon: ImageVector,
+    badgeText: String? = null,
     onClick: () -> Unit
 ) {
     Row(
@@ -562,11 +614,30 @@ private fun ProfileLinkRow(
                 color = TextWhite
             )
         }
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = TextMuted
-        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (!badgeText.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = AccentBlue.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.3f))
+                ) {
+                    Text(
+                        text = badgeText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AccentBlueText,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                contentDescription = null,
+                tint = TextMuted
+            )
+        }
     }
 }
 
@@ -580,8 +651,12 @@ private fun ManageAccountsScreen(
     onSetDefaultAccount: (Long) -> Unit,
     onSetAccountActive: (Long, Boolean) -> Unit,
     onMoveAccount: (Long, Int) -> Unit,
+    onReorderAccounts: (List<Long>) -> Unit,
     onDeleteAccount: (Long) -> Unit,
+    onRequestDeleteAccount: (Account) -> Unit,
+    onDismissDeleteAccount: () -> Unit,
     onViewAccountDetails: (Account) -> Unit,
+    onLoadMoreAccountDetails: () -> Unit,
     onDismissAccountDetails: () -> Unit,
     onOpenDebtManagement: () -> Unit,
     modifier: Modifier = Modifier
@@ -613,11 +688,13 @@ private fun ManageAccountsScreen(
     var editDialogError by remember { mutableStateOf<String?>(null) }
 
     var pendingDeactivateAccount by remember { mutableStateOf<Account?>(null) }
+    val pageScrollState = rememberScrollState()
+    var draggedAccountId by remember { mutableStateOf<Long?>(null) }
 
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(pageScrollState, enabled = draggedAccountId == null)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
@@ -630,184 +707,445 @@ private fun ManageAccountsScreen(
         }
 
         // Section 1: Active Accounts (regular wallets + permanent built-in Debt Account)
-        Text(
-            text = "Active Accounts",
-            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
-            color = TextWhite
-        )
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = "Active Accounts",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
+                color = TextWhite
+            )
+            if (activeRegularAccounts.size > 1) {
+                Text(
+                    text = "Drag to reorder · Swipe to edit",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+            } else if (activeRegularAccounts.isNotEmpty()) {
+                Text(
+                    text = "Swipe row to edit",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+            }
+        }
+
+        val openAccountEditor: (Account) -> Unit = { account ->
+            editingAccount = account
+            editNameDraft = account.name
+            editShortDraft = account.shortName
+            editLimitDraft = account.creditLimit?.stripTrailingZeros()?.toPlainString().orEmpty()
+            editBillingDayDraft = account.billingDay?.toString().orEmpty()
+            editSettlementDayDraft = account.settlementDay?.toString().orEmpty()
+            editPlannedAccountIdDraft = account.plannedSettlementAccountId
+            editDialogError = null
+        }
+
+        val density = LocalDensity.current
+        val haptic = LocalHapticFeedback.current
+        val coroutineScope = rememberCoroutineScope()
+        val rowSpacingDp = 14.dp
+        val rowSpacingPx = with(density) { rowSpacingDp.toPx() }
+        val swipeEditThresholdPx = with(density) { 56.dp.toPx() }
+        val maxSwipePx = with(density) { 88.dp.toPx() }
+
+        var dragStartIndex by remember { mutableIntStateOf(-1) }
+        var dragOffsetY by remember { mutableFloatStateOf(0f) }
+        val itemHeights = remember { mutableStateMapOf<Long, Float>() }
+
+        val latestAccounts by rememberUpdatedState(activeRegularAccounts)
+
+        fun computeTargetIndex(startIdx: Int, offsetY: Float): Int {
+            val list = latestAccounts
+            if (startIdx !in list.indices || list.size <= 1) return startIdx
+            var accumulated = 0f
+            var candidate = startIdx
+            if (offsetY > 0f) {
+                while (candidate < list.lastIndex) {
+                    val nextId = list[candidate + 1].id
+                    val nextH = itemHeights[nextId] ?: itemHeights[list[startIdx].id] ?: break
+                    if (offsetY > accumulated + nextH * 0.5f) {
+                        accumulated += nextH
+                        candidate++
+                    } else {
+                        break
+                    }
+                }
+            } else if (offsetY < 0f) {
+                while (candidate > 0) {
+                    val prevId = list[candidate - 1].id
+                    val prevH = itemHeights[prevId] ?: itemHeights[list[startIdx].id] ?: break
+                    if (offsetY < accumulated - prevH * 0.5f) {
+                        accumulated -= prevH
+                        candidate--
+                    } else {
+                        break
+                    }
+                }
+            }
+            return candidate
+        }
+
+        val currentTargetIndex = if (dragStartIndex >= 0 && draggedAccountId != null) {
+            computeTargetIndex(dragStartIndex, dragOffsetY)
+        } else {
+            -1
+        }
+        LaunchedEffect(currentTargetIndex, dragStartIndex) {
+            if (dragStartIndex >= 0 && currentTargetIndex >= 0 && currentTargetIndex != dragStartIndex) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        }
 
         Column(
             modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
+            verticalArrangement = Arrangement.spacedBy(rowSpacingDp)
         ) {
-            activeRegularAccounts.forEachIndexed { index, account ->
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+            activeRegularAccounts.forEachIndexed { idx, account ->
+                key(account.id) {
+                    val isDraggingThis = draggedAccountId == account.id
+                    val draggedHeight = draggedAccountId?.let { itemHeights[it] } ?: 0f
+                    val desiredNeighborShift = if (
+                        draggedAccountId != null &&
+                        !isDraggingThis &&
+                        dragStartIndex >= 0 &&
+                        currentTargetIndex >= 0
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .weight(1f)
-                                .clickable { onViewAccountDetails(account) }
-                        ) {
-                            Text(
-                                text = "${account.serialNumber}.",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = TextMuted
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
+                        when {
+                            dragStartIndex < currentTargetIndex && idx in (dragStartIndex + 1)..currentTargetIndex -> -draggedHeight
+                            dragStartIndex > currentTargetIndex && idx in currentTargetIndex until dragStartIndex -> draggedHeight
+                            else -> 0f
+                        }
+                    } else {
+                        0f
+                    }
+                    val animatedNeighborShift by animateFloatAsState(
+                        targetValue = desiredNeighborShift,
+                        animationSpec = tween(durationMillis = 150),
+                        label = "walletReorderShift"
+                    )
+                    val effectiveTranslationY = when {
+                        isDraggingThis -> dragOffsetY
+                        draggedAccountId != null -> animatedNeighborShift
+                        else -> 0f
+                    }
+                    val displayedSlotNumber = when {
+                        draggedAccountId == null || dragStartIndex < 0 || currentTargetIndex < 0 -> idx + 1
+                        isDraggingThis -> currentTargetIndex + 1
+                        dragStartIndex < currentTargetIndex && idx in (dragStartIndex + 1)..currentTargetIndex -> idx
+                        dragStartIndex > currentTargetIndex && idx in currentTargetIndex until dragStartIndex -> idx + 2
+                        else -> idx + 1
+                    }
+
+                    val swipeOffsetX = remember(account.id) { Animatable(0f) }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDraggingThis) 1f else 0f)
+                            .onSizeChanged { size ->
+                                itemHeights[account.id] = size.height.toFloat() + rowSpacingPx
+                            }
+                            .graphicsLayer {
+                                translationY = effectiveTranslationY
+                                if (isDraggingThis) {
+                                    scaleX = 1.02f
+                                    scaleY = 1.02f
+                                }
+                            }
+                            .clip(RoundedCornerShape(14.dp))
+                    ) {
+                        // Background Edit indicator revealed during horizontal swipe
+                        if (abs(swipeOffsetX.value) > 4f) {
+                            val isSwipingRight = swipeOffsetX.value > 0f
+                            Box(
+                                modifier = Modifier
+                                    .matchParentSize()
+                                    .background(AccentBlue.copy(alpha = 0.16f))
+                                    .padding(horizontal = 20.dp),
+                                contentAlignment = if (isSwipingRight) Alignment.CenterStart else Alignment.CenterEnd
+                            ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Text(
-                                        text = account.name,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                        color = TextWhite
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = null,
+                                        tint = AccentBlueText,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                     Text(
-                                        text = account.shortName,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextMuted
+                                        text = "Edit",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = AccentBlueText
                                     )
-                                    if (account.isCreditCard) {
+                                }
+                            }
+                        }
+
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .offset { IntOffset(swipeOffsetX.value.roundToInt(), 0) }
+                                .pointerInput(account.id) {
+                                    detectHorizontalDragGestures(
+                                        onDragEnd = {
+                                            val triggeredEdit = abs(swipeOffsetX.value) >= swipeEditThresholdPx
+                                            coroutineScope.launch {
+                                                swipeOffsetX.animateTo(0f, animationSpec = tween(180))
+                                            }
+                                            if (triggeredEdit) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                openAccountEditor(account)
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            coroutineScope.launch {
+                                                swipeOffsetX.animateTo(0f, animationSpec = tween(180))
+                                            }
+                                        },
+                                        onHorizontalDrag = { change, dragAmount ->
+                                            change.consume()
+                                            coroutineScope.launch {
+                                                val next = (swipeOffsetX.value + dragAmount).coerceIn(-maxSwipePx, maxSwipePx)
+                                                swipeOffsetX.snapTo(next)
+                                            }
+                                        }
+                                    )
+                                },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isDraggingThis) DarkSurfaceElevated else BlackCanvas,
+                            border = if (isDraggingThis) BorderStroke(1.dp, AccentBlue) else null
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onViewAccountDetails(account) }
+                                    .padding(vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        if (activeRegularAccounts.size > 1) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .pointerInput(account.id) {
+                                                        detectVerticalDragGestures(
+                                                            onDragStart = {
+                                                                val start = latestAccounts.indexOfFirst { it.id == account.id }
+                                                                if (start >= 0) {
+                                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                    draggedAccountId = account.id
+                                                                    dragStartIndex = start
+                                                                    dragOffsetY = 0f
+                                                                }
+                                                            },
+                                                            onDragEnd = {
+                                                                val fromIdx = dragStartIndex
+                                                                val toIdx = if (fromIdx >= 0) {
+                                                                    computeTargetIndex(fromIdx, dragOffsetY)
+                                                                } else {
+                                                                    -1
+                                                                }
+                                                                val listSnapshot = latestAccounts
+                                                                draggedAccountId = null
+                                                                dragStartIndex = -1
+                                                                dragOffsetY = 0f
+                                                                if (fromIdx in listSnapshot.indices &&
+                                                                    toIdx in listSnapshot.indices &&
+                                                                    fromIdx != toIdx
+                                                                ) {
+                                                                    val reordered = listSnapshot.map { it.id }.toMutableList().apply {
+                                                                        val moved = removeAt(fromIdx)
+                                                                        add(toIdx, moved)
+                                                                    }
+                                                                    onReorderAccounts(reordered)
+                                                                }
+                                                            },
+                                                            onDragCancel = {
+                                                                draggedAccountId = null
+                                                                dragStartIndex = -1
+                                                                dragOffsetY = 0f
+                                                            },
+                                                            onVerticalDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                val list = latestAccounts
+                                                                val start = dragStartIndex
+                                                                if (start in list.indices) {
+                                                                    val maxDown = (start + 1 until list.size).sumOf {
+                                                                        (itemHeights[list[it].id] ?: itemHeights[account.id] ?: 0f).toDouble()
+                                                                    }.toFloat()
+                                                                    val maxUp = (0 until start).sumOf {
+                                                                        (itemHeights[list[it].id] ?: itemHeights[account.id] ?: 0f).toDouble()
+                                                                    }.toFloat()
+                                                                    dragOffsetY = (dragOffsetY + dragAmount).coerceIn(-maxUp, maxDown)
+                                                                }
+                                                            }
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.DragHandle,
+                                                    contentDescription = "Drag to reorder wallet",
+                                                    tint = if (isDraggingThis) AccentBlueText else TextMuted
+                                                )
+                                            }
+                                        }
                                         Text(
-                                            text = "Card",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = AccentBlueText
+                                            text = "$displayedSlotNumber.",
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = TextMuted
                                         )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Row(
+                                            modifier = Modifier.weight(1f),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                text = account.name,
+                                                style = MaterialTheme.typography.bodyLarge,
+                                                color = TextWhite,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (!account.isCreditCard) {
+                                                Text(
+                                                    text = account.shortName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = TextMuted,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    Spacer(modifier = Modifier.width(8.dp))
+
+                                    Box(modifier = Modifier.padding(end = 8.dp)) {
+                                        if (account.isDefault) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .background(AccentBlue)
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "Default",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        } else {
+                                            TextButton(
+                                                onClick = { onSetDefaultAccount(account.id) },
+                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Set Default",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = AccentBlueText,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
                                     }
                                 }
-                                val accountSummaryLine = if (account.isCreditCard) {
-                                    val limitText = formatCurrency(account.creditLimit ?: BigDecimal.ZERO, currency)
-                                    val planSuffix = account.plannedSettlementAccountId?.let { id ->
-                                        activeFundingAccounts.firstOrNull { it.id == id }?.let { " · Plan ${it.shortName}" }
-                                    }.orEmpty()
-                                    "Used ${formatCurrency(account.balance, currency)} / $limitText · Bill ${account.billingDay ?: 1} · Due ${account.settlementDay ?: 1}$planSuffix"
-                                } else {
-                                    formatCurrency(account.balance, currency)
+
+                                // Second line: Amount on the left (shortName + Card just below long name for credit cards), Edit / Deactivate / Delete on the right
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .padding(start = 12.dp)
+                                    ) {
+                                        if (!account.isCreditCard) {
+                                            Text(
+                                                text = formatCurrency(account.balance, currency),
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = TextMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = account.shortName,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = TextMuted,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                Text(
+                                                    text = "Card",
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    color = AccentBlueText,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(
+                                            onClick = { openAccountEditor(account) },
+                                            modifier = Modifier.size(44.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = "Edit wallet",
+                                                tint = TextMuted
+                                            )
+                                        }
+                                        val canDeactivate = account.isCreditCard || activeFundingAccounts.size > 1
+                                        IconButton(
+                                            onClick = { pendingDeactivateAccount = account },
+                                            enabled = canDeactivate,
+                                            modifier = Modifier.size(44.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PauseCircleOutline,
+                                                contentDescription = "Deactivate account",
+                                                tint = if (canDeactivate) TextMuted else TextMuted.copy(alpha = 0.3f)
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onRequestDeleteAccount(account) },
+                                            modifier = Modifier.size(44.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                contentDescription = "Delete wallet",
+                                                tint = TextMuted
+                                            )
+                                        }
+                                    }
                                 }
-                                Text(
-                                    text = accountSummaryLine,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextMuted
-                                )
                             }
-                        }
-
-                        if (account.isDefault) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(50))
-                                    .background(AccentBlue)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "Default",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = Color.White
-                                )
-                            }
-                        } else {
-                            TextButton(
-                                onClick = { onSetDefaultAccount(account.id) },
-                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                            ) {
-                                Text(
-                                    text = "Set Default",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = AccentBlueText
-                                )
-                            }
-                        }
-                    }
-
-                    // Reorder / Details / Edit / Deactivate / Delete action row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        IconButton(
-                            onClick = { onMoveAccount(account.id, -1) },
-                            enabled = index > 0,
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowUp,
-                                contentDescription = "Move wallet up",
-                                tint = if (index > 0) TextWhite else TextMuted.copy(alpha = 0.3f)
-                            )
-                        }
-                        IconButton(
-                            onClick = { onMoveAccount(account.id, 1) },
-                            enabled = index < activeRegularAccounts.lastIndex,
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.KeyboardArrowDown,
-                                contentDescription = "Move wallet down",
-                                tint = if (index < activeRegularAccounts.lastIndex) TextWhite else TextMuted.copy(alpha = 0.3f)
-                            )
-                        }
-                        IconButton(
-                            onClick = { onViewAccountDetails(account) },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.History,
-                                contentDescription = "View account details",
-                                tint = TextMuted
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                editingAccount = account
-                                editNameDraft = account.name
-                                editShortDraft = account.shortName
-                                editLimitDraft = account.creditLimit?.stripTrailingZeros()?.toPlainString().orEmpty()
-                                editBillingDayDraft = account.billingDay?.toString().orEmpty()
-                                editSettlementDayDraft = account.settlementDay?.toString().orEmpty()
-                                editPlannedAccountIdDraft = account.plannedSettlementAccountId
-                                editDialogError = null
-                            },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Edit,
-                                contentDescription = "Edit wallet",
-                                tint = TextMuted
-                            )
-                        }
-                        val canDeactivate = account.isCreditCard || activeFundingAccounts.size > 1
-                        IconButton(
-                            onClick = { pendingDeactivateAccount = account },
-                            enabled = canDeactivate,
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PauseCircleOutline,
-                                contentDescription = "Deactivate account",
-                                tint = if (canDeactivate) TextMuted else TextMuted.copy(alpha = 0.3f)
-                            )
-                        }
-                        IconButton(
-                            onClick = { onDeleteAccount(account.id) },
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DeleteOutline,
-                                contentDescription = "Delete wallet",
-                                tint = TextMuted
-                            )
                         }
                     }
                 }
@@ -831,7 +1169,7 @@ private fun ManageAccountsScreen(
                         color = AccentBlueText
                     )
                     Spacer(modifier = Modifier.width(12.dp))
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -839,18 +1177,25 @@ private fun ManageAccountsScreen(
                             Text(
                                 text = debtAccount.name,
                                 style = MaterialTheme.typography.bodyLarge,
-                                color = TextWhite
+                                color = TextWhite,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             Text(
                                 text = debtAccount.shortName,
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = TextMuted
+                                color = TextMuted,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         Text(
                             text = "Outstanding ${formatCurrency(debtAccount.balance, currency)}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = TextMuted
+                            color = TextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -914,13 +1259,14 @@ private fun ManageAccountsScreen(
             ) {
                 inactiveRegularAccounts.forEach { account ->
                     Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onViewAccountDetails(account) }
+                            .padding(vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { onViewAccountDetails(account) },
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -934,77 +1280,98 @@ private fun ManageAccountsScreen(
                                     color = TextMuted
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = account.name,
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = TextWhite.copy(alpha = 0.78f)
-                                        )
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = account.name,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = TextWhite.copy(alpha = 0.78f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (!account.isCreditCard) {
                                         Text(
                                             text = account.shortName,
                                             style = MaterialTheme.typography.bodyMedium,
-                                            color = TextMuted
+                                            color = TextMuted,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
-                                    Text(
-                                        text = if (account.isCreditCard) {
-                                            "Card · Used ${formatCurrency(account.balance, currency)} · Inactive"
-                                        } else {
-                                            "${formatCurrency(account.balance, currency)} · Inactive"
-                                        },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = TextMuted
-                                    )
                                 }
                             }
 
-                            TextButton(
-                                onClick = { onSetAccountActive(account.id, true) },
-                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayCircleOutline,
-                                    contentDescription = null,
-                                    tint = AccentBlueText,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Reactivate",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = AccentBlueText
-                                )
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Box(modifier = Modifier.padding(end = 8.dp)) {
+                                TextButton(
+                                    onClick = { onSetAccountActive(account.id, true) },
+                                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayCircleOutline,
+                                        contentDescription = null,
+                                        tint = AccentBlueText,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = "Reactivate",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = AccentBlueText,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
                             }
                         }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.End
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            TextButton(
-                                onClick = { onViewAccountDetails(account) },
-                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(start = 12.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.History,
-                                    contentDescription = null,
-                                    tint = TextMuted,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Details & History",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextMuted
-                                )
+                                if (!account.isCreditCard) {
+                                    Text(
+                                        text = formatCurrency(account.balance, currency),
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                } else {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = account.shortName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextMuted,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = "Card",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = AccentBlueText,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
                             }
                             IconButton(
-                                onClick = { onDeleteAccount(account.id) },
+                                onClick = { onRequestDeleteAccount(account) },
                                 modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
@@ -1093,12 +1460,106 @@ private fun ManageAccountsScreen(
         )
     }
 
+    state.pendingDeleteAccount?.let { target ->
+        val regularAccounts = activeRegularAccounts + inactiveRegularAccounts
+        val remainingActive = activeRegularAccounts.filter { it.id != target.id }
+        val txCount = state.pendingDeleteAccountTxCount
+        val blockReason = when {
+            state.isCheckingDeleteAccount || txCount == null -> null
+            target.isDebt -> "Built-in Debt Account cannot be deleted."
+            regularAccounts.size <= 1 -> "At least one wallet must remain."
+            target.isActive && remainingActive.isEmpty() -> "At least one active wallet must remain."
+            target.isActive && !target.isCreditCard && remainingActive.none { !it.isCreditCard } ->
+                "At least one active regular funding wallet must remain."
+            txCount > 0 ->
+                "This account has $txCount transaction${if (txCount == 1) "" else "s"}. Transactions must be zero before deleting an account."
+            else -> null
+        }
+
+        AlertDialog(
+            onDismissRequest = onDismissDeleteAccount,
+            containerColor = DarkCardSurface,
+            title = {
+                Text(
+                    text = "Delete ${target.serialNumber}. ${target.name}?",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (state.isCheckingDeleteAccount || txCount == null) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                color = AccentBlue,
+                                strokeWidth = 2.dp
+                            )
+                            Text(
+                                text = "Checking transactions...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextMuted
+                            )
+                        }
+                    } else if (blockReason != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = Color(0xFF7F1D1D).copy(alpha = 0.28f),
+                            border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.55f))
+                        ) {
+                            Text(
+                                text = blockReason,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = TextWhite,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "This account has 0 transactions. Press and hold below for 1 second to permanently delete ${target.name} (${target.shortName}).",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted
+                        )
+                        HoldToConfirmDeleteButton(
+                            idleText = "Hold to Delete Account",
+                            holdingText = "Keep Holding...",
+                            onConfirmed = { onDeleteAccount(target.id) }
+                        )
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissDeleteAccount,
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Text(
+                        text = if (blockReason != null) "Close" else "Cancel",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TextMuted
+                    )
+                }
+            }
+        )
+    }
+
     state.accountDetailsTarget?.let { detailsAcc ->
         AccountDetailsHistoryDialog(
             account = detailsAcc,
+            fundingAccounts = activeFundingAccounts,
             currency = currency,
             transactions = state.accountDetailsTransactions,
+            totalCount = state.accountDetailsTotalCount,
+            hasMore = state.hasMoreAccountDetails,
             isLoading = state.isLoadingAccountDetails,
+            isLoadingMore = state.isLoadingMoreAccountDetails,
+            onLoadMore = onLoadMoreAccountDetails,
             onDismiss = onDismissAccountDetails,
             onToggleActive = {
                 onSetAccountActive(detailsAcc.id, !detailsAcc.isActive)
@@ -1254,7 +1715,7 @@ private fun ManageAccountsScreen(
             containerColor = DarkCardSurface,
             title = {
                 Text(
-                    text = if (target.isCreditCard) "Edit Card #${target.serialNumber}" else "Edit Wallet #${target.serialNumber}",
+                    text = if (target.isCreditCard) "Edit Card ${target.serialNumber}." else "Edit Wallet ${target.serialNumber}.",
                     style = MaterialTheme.typography.titleLarge,
                     color = TextWhite
                 )
@@ -1526,7 +1987,7 @@ private fun AccountFormFields(
                     FilterChip(
                         selected = selected,
                         onClick = { onPlannedAccountIdChange(wallet.id) },
-                        label = { Text("#${wallet.serialNumber} ${wallet.shortName}", style = MaterialTheme.typography.bodyMedium) },
+                        label = { Text("${wallet.serialNumber}. ${wallet.shortName}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, softWrap = false) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = AccentBlueSoft,
                             selectedLabelColor = TextWhite
@@ -1555,9 +2016,14 @@ private fun AccountFormFields(
 @Composable
 private fun AccountDetailsHistoryDialog(
     account: Account,
+    fundingAccounts: List<Account>,
     currency: String,
     transactions: List<com.expensetracker.core.model.Transaction>,
+    totalCount: Int,
+    hasMore: Boolean,
     isLoading: Boolean,
+    isLoadingMore: Boolean,
+    onLoadMore: () -> Unit,
     onDismiss: () -> Unit,
     onToggleActive: () -> Unit
 ) {
@@ -1572,7 +2038,7 @@ private fun AccountDetailsHistoryDialog(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "#${account.serialNumber} ${account.name} (${account.shortName})",
+                        text = "${account.serialNumber}. ${account.name} (${account.shortName})",
                         style = MaterialTheme.typography.titleLarge,
                         color = TextWhite,
                         maxLines = 1,
@@ -1586,8 +2052,22 @@ private fun AccountDetailsHistoryDialog(
                     Text(
                         text = balanceSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (account.isActive) AccentBlueText else TextMuted
+                        color = if (account.isActive) AccentBlueText else TextMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (account.isCreditCard) {
+                        val planSuffix = account.plannedSettlementAccountId?.let { id ->
+                            fundingAccounts.firstOrNull { it.id == id }?.let { " · Plan ${it.shortName}" }
+                        }.orEmpty()
+                        Text(
+                            text = "Bill ${account.billingDay ?: 1} · Due ${account.settlementDay ?: 1}$planSuffix",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = TextMuted,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         },
@@ -1595,11 +2075,12 @@ private fun AccountDetailsHistoryDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(280.dp),
+                    .height(300.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                val displayTotal = maxOf(totalCount, transactions.size)
                 Text(
-                    text = "Account History (${transactions.size})",
+                    text = "Account History ($displayTotal)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextMuted
                 )
@@ -1622,13 +2103,11 @@ private fun AccountDetailsHistoryDialog(
                         )
                     }
                 } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState()),
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        transactions.forEach { tx ->
+                        items(transactions, key = { it.id }) { tx ->
                             val txTitle = when (tx.type) {
                                 TransactionType.TRANSFER -> {
                                     if (tx.accountId == account.id) {
@@ -1650,6 +2129,7 @@ private fun AccountDetailsHistoryDialog(
                                 TransactionType.DEBT_BORROWING -> tx.tagOrSource ?: "Debt"
                                 else -> tx.tagOrSource?.takeIf { it.isNotBlank() } ?: "Unknown"
                             }
+                            val txNote = tx.note?.takeIf { it.isNotBlank() }
                             val txAmount = when (tx.type) {
                                 TransactionType.INCOME,
                                 TransactionType.DEBT_COLLECTION,
@@ -1690,18 +2170,66 @@ private fun AccountDetailsHistoryDialog(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    if (txNote != null) {
+                                        Text(
+                                            text = txNote,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Text(
                                         text = formatExpandedDate(tx.createdAt),
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = TextMuted
+                                        color = TextMuted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = txAmount,
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = amountColor
+                                    color = amountColor,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
+                            }
+                        }
+
+                        if (isLoadingMore) {
+                            item(key = "account_details_loading_more") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        color = AccentBlue,
+                                        strokeWidth = 2.dp
+                                    )
+                                }
+                            }
+                        } else if (hasMore) {
+                            item(key = "account_details_load_more") {
+                                Box(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    TextButton(
+                                        onClick = onLoadMore,
+                                        modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                                    ) {
+                                        Text(
+                                            text = "Load more",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = AccentBlueText
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -1746,12 +2274,20 @@ private fun SecurityScreen(
     onSetSecurityPin: (String) -> Unit,
     onRemoveSecurityPin: () -> Unit,
     onRequestBiometricToggle: (Boolean) -> Unit,
+    onSetAutoLockTimeoutMs: (Long) -> Unit,
     onDeleteAllAppData: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var pinModalMode by remember { mutableStateOf<PinModalMode?>(null) }
     var firstPinEntered by remember { mutableStateOf("") }
     var pinModalError by remember { mutableStateOf<String?>(null) }
+
+    var autoLockMenuExpanded by remember { mutableStateOf(false) }
+    var currencyMenuExpanded by remember { mutableStateOf(false) }
+    var showCustomTimeoutDialog by remember { mutableStateOf(false) }
+    var customDurationInput by remember { mutableStateOf("") }
+    var customUnitIsMinutes by remember { mutableStateOf(true) }
+    var customTimeoutError by remember { mutableStateOf<String?>(null) }
 
     var showDeleteAllDialog by remember { mutableStateOf(false) }
     var deleteConfirmationInput by remember { mutableStateOf("") }
@@ -1763,66 +2299,7 @@ private fun SecurityScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Currency Selector Card (moved from Profile to Security)
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
-            border = BorderStroke(1.dp, BorderSubtle),
-            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Currency",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = TextWhite
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CURRENCY_OPTIONS.forEach { symbol ->
-                        val selected = state.userSettings.currencySymbol == symbol
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { onCurrencyChanged(symbol) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) AccentBlueSoft else Color.Transparent,
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (selected) AccentBlue else BorderSubtle
-                            )
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = symbol,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.Center
-                                    ),
-                                    color = if (selected) TextWhite else TextMuted
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // PIN Lock Card
+        // 1. PIN Lock Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -1895,7 +2372,7 @@ private fun SecurityScreen(
             }
         }
 
-        // Fingerprint Unlock Card
+        // 2. Fingerprint Unlock Card
         val canToggleFingerprint = state.isPinEnabled && (isBiometricAvailable || state.isBiometricEnabled)
         Card(
             modifier = Modifier
@@ -1947,7 +2424,227 @@ private fun SecurityScreen(
             }
         }
 
-        // Delete All App Data Card
+        // 3. Auto-Lock Timeout Card (Dropdown + Custom Time Entry)
+        val hasAppLock = state.isPinEnabled || state.isBiometricEnabled
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .alpha(if (hasAppLock) 1f else 0.65f),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Auto-Lock Timeout",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
+                )
+                Text(
+                    text = if (hasAppLock) {
+                        "Locks after screen lock or minimizing the app. Timer does not run while the app is open."
+                    } else {
+                        "Set a PIN first to configure auto-lock timing."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = hasAppLock) { autoLockMenuExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = DarkSurfaceElevated,
+                        border = BorderStroke(1.dp, if (autoLockMenuExpanded) AccentBlue else BorderSubtle)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = AutoLockOptions.formatDuration(state.autoLockTimeoutMs),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = if (hasAppLock) TextWhite else TextMuted
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Select auto-lock timeout",
+                                tint = if (hasAppLock) AccentBlueText else TextMuted
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = autoLockMenuExpanded,
+                        onDismissRequest = { autoLockMenuExpanded = false },
+                        modifier = Modifier.background(DarkCardSurface)
+                    ) {
+                        AutoLockOptions.PRESETS.forEach { option ->
+                            val isSelected = state.autoLockTimeoutMs == option.timeoutMs
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = option.label,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = if (isSelected) AccentBlueText else TextWhite
+                                    )
+                                },
+                                onClick = {
+                                    autoLockMenuExpanded = false
+                                    onSetAutoLockTimeoutMs(option.timeoutMs)
+                                }
+                            )
+                        }
+                        HorizontalDivider(color = BorderSubtle)
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Custom time...",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = AccentBlueText
+                                )
+                            },
+                            onClick = {
+                                autoLockMenuExpanded = false
+                                val currentSec = (state.autoLockTimeoutMs / 1000L).coerceAtLeast(1L)
+                                if (state.autoLockTimeoutMs > 0L && currentSec % 60L == 0L) {
+                                    customUnitIsMinutes = true
+                                    customDurationInput = (currentSec / 60L).toString()
+                                } else if (state.autoLockTimeoutMs > 0L) {
+                                    customUnitIsMinutes = false
+                                    customDurationInput = currentSec.toString()
+                                } else {
+                                    customUnitIsMinutes = true
+                                    customDurationInput = "1"
+                                }
+                                customTimeoutError = null
+                                showCustomTimeoutDialog = true
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Currency Selector Card (Dropdown)
+        val currentCurrencyOption = CURRENCY_OPTIONS.firstOrNull { it.symbol == state.userSettings.currencySymbol }
+            ?: CurrencyDropdownOption(state.userSettings.currencySymbol, state.userSettings.currencySymbol)
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = DarkCardSurface),
+            border = BorderStroke(1.dp, BorderSubtle),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Currency",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = TextWhite
+                )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { currencyMenuExpanded = true },
+                        shape = RoundedCornerShape(12.dp),
+                        color = DarkSurfaceElevated,
+                        border = BorderStroke(1.dp, if (currencyMenuExpanded) AccentBlue else BorderSubtle)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = currentCurrencyOption.symbol,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = AccentBlueText,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = currentCurrencyOption.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = TextWhite,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Select currency",
+                                tint = AccentBlueText
+                            )
+                        }
+                    }
+
+                    DropdownMenu(
+                        expanded = currencyMenuExpanded,
+                        onDismissRequest = { currencyMenuExpanded = false },
+                        modifier = Modifier.background(DarkCardSurface)
+                    ) {
+                        CURRENCY_OPTIONS.forEach { option ->
+                            val isSelected = state.userSettings.currencySymbol == option.symbol
+                            DropdownMenuItem(
+                                text = {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = option.symbol,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = if (isSelected) AccentBlueText else TextWhite,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = option.label,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = if (isSelected) AccentBlueText else TextWhite
+                                        )
+                                    }
+                                },
+                                onClick = {
+                                    currencyMenuExpanded = false
+                                    onCurrencyChanged(option.symbol)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. Delete All App Data Card
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(16.dp),
@@ -1972,6 +2669,8 @@ private fun SecurityScreen(
                     color = TextMuted
                 )
                 HoldToConfirmDeleteButton(
+                    idleText = "Hold to Delete All Data",
+                    holdingText = "Hold to Confirm...",
                     onConfirmed = {
                         deleteConfirmationInput = ""
                         showDeleteAllDialog = true
@@ -1982,6 +2681,99 @@ private fun SecurityScreen(
     }
 
     // Custom Borderless PIN Setup / Removal Dialog
+    if (showCustomTimeoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showCustomTimeoutDialog = false },
+            containerColor = DarkCardSurface,
+            title = {
+                Text("Custom Auto-Lock Time", style = MaterialTheme.typography.titleLarge, color = TextWhite)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = customDurationInput,
+                        onValueChange = { raw ->
+                            customDurationInput = raw.filter { it.isDigit() }.take(4)
+                            customTimeoutError = null
+                        },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = {
+                            Text(
+                                text = if (customUnitIsMinutes) "Minutes" else "Seconds",
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        },
+                        placeholder = { Text("1", style = MaterialTheme.typography.bodyLarge) },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = TextWhite),
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = AccentBlue,
+                            unfocusedBorderColor = BorderSubtle
+                        )
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = !customUnitIsMinutes,
+                            onClick = { customUnitIsMinutes = false },
+                            label = { Text("Seconds", style = MaterialTheme.typography.labelLarge) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentBlueSoft,
+                                selectedLabelColor = AccentBlueText
+                            )
+                        )
+                        FilterChip(
+                            selected = customUnitIsMinutes,
+                            onClick = { customUnitIsMinutes = true },
+                            label = { Text("Minutes", style = MaterialTheme.typography.labelLarge) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = AccentBlueSoft,
+                                selectedLabelColor = AccentBlueText
+                            )
+                        )
+                    }
+                    customTimeoutError?.let { err ->
+                        Text(err, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val qty = customDurationInput.toLongOrNull()
+                        if (qty == null || qty <= 0L) {
+                            customTimeoutError = "Enter a number greater than 0"
+                            return@Button
+                        }
+                        val ms = if (customUnitIsMinutes) qty * 60_000L else qty * 1_000L
+                        onSetAutoLockTimeoutMs(ms)
+                        showCustomTimeoutDialog = false
+                    },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
+                ) {
+                    Text("Save", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showCustomTimeoutDialog = false },
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                ) {
+                    Text("Cancel", style = MaterialTheme.typography.labelLarge, color = TextMuted)
+                }
+            }
+        )
+    }
+
     pinModalMode?.let { mode ->
         Dialog(
             onDismissRequest = { pinModalMode = null },
@@ -2101,9 +2893,12 @@ private fun SecurityScreen(
 
 @Composable
 private fun HoldToConfirmDeleteButton(
+    idleText: String = "Hold to Delete All Data",
+    holdingText: String = "Hold to Confirm...",
     onConfirmed: () -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val currentOnConfirmed by rememberUpdatedState(onConfirmed)
     var isHolding by remember { mutableStateOf(false) }
     val progress = remember { Animatable(0f) }
 
@@ -2118,7 +2913,7 @@ private fun HoldToConfirmDeleteButton(
                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                 isHolding = false
                 progress.snapTo(0f)
-                onConfirmed()
+                currentOnConfirmed()
             }
         } else if (progress.value > 0f) {
             progress.animateTo(
@@ -2135,13 +2930,18 @@ private fun HoldToConfirmDeleteButton(
             .clip(RoundedCornerShape(16.dp))
             .background(Color(0xFF7F1D1D))
             .pointerInput(Unit) {
-                detectTapGestures(
-                    onPress = {
-                        isHolding = true
-                        tryAwaitRelease()
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    isHolding = true
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.all { !it.pressed }) break
+                        }
+                    } finally {
                         isHolding = false
                     }
-                )
+                }
             },
         contentAlignment = Alignment.Center
     ) {
@@ -2153,9 +2953,11 @@ private fun HoldToConfirmDeleteButton(
                 .background(Color(0xFFEF4444))
         )
         Text(
-            text = if (isHolding) "Hold to Confirm..." else "Hold to Delete All Data",
+            text = if (isHolding) holdingText else idleText,
             style = MaterialTheme.typography.labelLarge,
-            color = Color.White
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }
@@ -2457,8 +3259,10 @@ private fun RecurringTransactionsScreen(
                             shape = RoundedCornerShape(12.dp),
                             label = {
                                 Text(
-                                    text = "#${acc.serialNumber} ${acc.shortName}",
-                                    style = MaterialTheme.typography.bodyMedium
+                                    text = "${acc.serialNumber}. ${acc.shortName}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             },
                             colors = FilterChipDefaults.filterChipColors(
@@ -2622,14 +3426,18 @@ private fun RecurringRuleRow(
             Text(
                 text = rule.title,
                 style = MaterialTheme.typography.bodyLarge,
-                color = TextWhite
+                color = TextWhite,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Spacer(modifier = Modifier.height(2.dp))
             val statusSuffix = if (!rule.isActive) " · Paused" else ""
             Text(
-                text = "#${rule.accountSerialNumber} ${rule.accountShortName} · ${rule.patternLabel} · Next: ${formatExpandedLocalDate(rule.nextDueDate)}$statusSuffix",
+                text = "${rule.accountSerialNumber}. ${rule.accountShortName} · ${rule.patternLabel} · Next: ${formatExpandedLocalDate(rule.nextDueDate)}$statusSuffix",
                 style = MaterialTheme.typography.bodyMedium,
-                color = TextMuted
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -2638,7 +3446,9 @@ private fun RecurringRuleRow(
         Text(
             text = formattedAmount,
             style = MaterialTheme.typography.labelLarge,
-            color = if (isIncome) IncomeGreen else TextWhite
+            color = if (isIncome) IncomeGreen else TextWhite,
+            maxLines = 1,
+            softWrap = false
         )
 
         IconButton(
@@ -2811,6 +3621,8 @@ private fun CategoryManagementScreen(
                             text = category.name,
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Normal),
                             color = TextWhite,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
                         Row {
@@ -3167,7 +3979,9 @@ private fun BudgetProgressCard(
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodyLarge,
-                        color = TextWhite
+                        color = TextWhite,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
@@ -3211,6 +4025,7 @@ private fun BudgetProgressCard(
 private fun LocalDatabaseSettingsScreen(
     state: MainUiState,
     onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(
@@ -3239,25 +4054,48 @@ private fun LocalDatabaseSettingsScreen(
                     color = TextWhite
                 )
 
-                if (state.databaseInfo.filePath.isNotBlank()) {
-                    Text(
-                        text = state.databaseInfo.filePath,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = TextMuted
-                    )
-                }
-
                 Text(
                     text = "Transactions: ${state.totalTransactionCount} · Backup: Downloads/expense-tracker",
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextMuted
                 )
 
+                val lastBackupLabel = if (state.lastBackupExportTimestampMs > 0L) {
+                    "Last backup: ${formatExpandedDate(Instant.ofEpochMilli(state.lastBackupExportTimestampMs))}"
+                } else {
+                    "Last backup: Never exported"
+                }
+                Text(
+                    text = lastBackupLabel,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
+
+                if (state.isBackupOverdue) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = AccentBlue.copy(alpha = 0.12f),
+                        border = BorderStroke(1.dp, AccentBlue.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = if (state.lastBackupExportTimestampMs <= 0L) {
+                                "Reminder: export a backup copy to Downloads/expense-tracker for safekeeping."
+                            } else {
+                                "Reminder: no backup has been exported in the last 30 days."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = AccentBlueText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(4.dp))
 
                 Button(
                     onClick = onExportBackup,
-                    enabled = !state.isExportingBackup,
+                    enabled = !state.isExportingBackup && !state.isImportingBackup,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp),
@@ -3277,6 +4115,42 @@ private fun LocalDatabaseSettingsScreen(
                         Text("Export Backup", style = MaterialTheme.typography.labelLarge)
                     }
                 }
+
+                OutlinedButton(
+                    onClick = onImportBackup,
+                    enabled = !state.isExportingBackup && !state.isImportingBackup,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (state.isDatabaseEmpty) AccentBlue else BorderSubtle
+                    ),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        contentColor = if (state.isDatabaseEmpty) AccentBlueText else TextMuted
+                    )
+                ) {
+                    if (state.isImportingBackup) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            color = AccentBlueText,
+                            strokeWidth = 2.dp
+                        )
+                    } else {
+                        Text("Import / Restore Backup", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+
+                Text(
+                    text = if (state.isDatabaseEmpty) {
+                        "Select a previously exported .db backup file (validates schema before restoring)."
+                    } else {
+                        "Restore is available when the database is empty. Delete all data in Security first."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = TextMuted
+                )
             }
         }
     }

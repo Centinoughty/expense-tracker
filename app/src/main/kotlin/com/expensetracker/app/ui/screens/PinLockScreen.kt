@@ -28,11 +28,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -64,9 +69,35 @@ fun AppLockScreen(
     onTriggerBiometric: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    LaunchedEffect(isBiometricEnabled) {
-        if (isBiometricEnabled) {
-            onTriggerBiometric()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val currentTriggerBiometric by rememberUpdatedState(onTriggerBiometric)
+    var promptedThisResume by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner, isBiometricEnabled) {
+        if (isBiometricEnabled &&
+            lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
+            !promptedThisResume
+        ) {
+            promptedThisResume = true
+            currentTriggerBiometric()
+        }
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    if (isBiometricEnabled && !promptedThisResume) {
+                        promptedThisResume = true
+                        currentTriggerBiometric()
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    promptedThisResume = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
