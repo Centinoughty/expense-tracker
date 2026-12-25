@@ -1,4 +1,4 @@
--- Expense Tracker Local SQLite Schema (expense_tracker.db, v10)
+-- Expense Tracker Local SQLite Schema (expense_tracker.db, v11)
 -- Created automatically on first launch by ExpenseDatabaseHelper.kt
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -36,6 +36,9 @@ CREATE TABLE IF NOT EXISTS transactions (
 
 CREATE INDEX IF NOT EXISTS idx_transactions_created_at
     ON transactions (created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_transactions_created_id
+    ON transactions (created_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_transactions_type_tag
     ON transactions (type, tag_or_source);

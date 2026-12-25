@@ -18,6 +18,12 @@ interface LocalConfigStore {
     fun setBiometricEnabled(enabled: Boolean)
     fun getLastActiveTimestampMs(): Long
     fun setLastActiveTimestampMs(timestampMs: Long)
+    fun getLastBackgroundTimestampMs(): Long
+    fun setLastBackgroundTimestampMs(timestampMs: Long)
+    fun getAutoLockTimeoutMs(): Long
+    fun setAutoLockTimeoutMs(timeoutMs: Long)
+    fun getLastBackupExportTimestampMs(): Long
+    fun setLastBackupExportTimestampMs(timestampMs: Long)
     fun clearAllPreferences()
 }
 
@@ -89,6 +95,25 @@ class ConfigPreferences(context: Context) : LocalConfigStore {
         prefs.edit().putLong(KEY_LAST_ACTIVE_MS, timestampMs).apply()
     }
 
+    override fun getLastBackgroundTimestampMs(): Long = prefs.getLong(KEY_LAST_BACKGROUND_MS, 0L)
+
+    override fun setLastBackgroundTimestampMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_BACKGROUND_MS, timestampMs).apply()
+    }
+
+    override fun getAutoLockTimeoutMs(): Long =
+        prefs.getLong(KEY_AUTO_LOCK_TIMEOUT_MS, DEFAULT_AUTO_LOCK_TIMEOUT_MS)
+
+    override fun setAutoLockTimeoutMs(timeoutMs: Long) {
+        prefs.edit().putLong(KEY_AUTO_LOCK_TIMEOUT_MS, timeoutMs.coerceAtLeast(0L)).apply()
+    }
+
+    override fun getLastBackupExportTimestampMs(): Long = prefs.getLong(KEY_LAST_BACKUP_EXPORT_MS, 0L)
+
+    override fun setLastBackupExportTimestampMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_BACKUP_EXPORT_MS, timestampMs).apply()
+    }
+
     override fun clearAllPreferences() {
         prefs.edit().clear().apply()
     }
@@ -101,6 +126,8 @@ class ConfigPreferences(context: Context) : LocalConfigStore {
     }
 
     companion object {
+        const val DEFAULT_AUTO_LOCK_TIMEOUT_MS = 60_000L
+
         private const val PREFS_NAME = "expense_tracker_prefs"
         private const val KEY_USER_NAME = "user_name"
         private const val KEY_PHONE_NUMBER = "phone_number"
@@ -110,5 +137,8 @@ class ConfigPreferences(context: Context) : LocalConfigStore {
         private const val KEY_PIN_HASH = "security_pin_hash"
         private const val KEY_BIOMETRIC_ENABLED = "security_biometric_enabled"
         private const val KEY_LAST_ACTIVE_MS = "security_last_active_ms"
+        private const val KEY_LAST_BACKGROUND_MS = "security_last_background_ms"
+        private const val KEY_AUTO_LOCK_TIMEOUT_MS = "security_auto_lock_timeout_ms"
+        private const val KEY_LAST_BACKUP_EXPORT_MS = "backup_last_export_ms"
     }
 }

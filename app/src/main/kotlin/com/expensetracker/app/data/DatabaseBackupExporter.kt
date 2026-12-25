@@ -2,6 +2,7 @@ package com.expensetracker.app.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -15,11 +16,12 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Exports a backup copy of `expense_tracker.db` into `Downloads/expense-tracker/`.
+ * Exports and stages `.db` backup files for `expense_tracker.db`.
  */
 object DatabaseBackupExporter {
 
     private const val BACKUP_SUBDIR = "expense-tracker"
+    private val SQLITE_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
 
     suspend fun exportToDownloads(context: Context): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
@@ -30,9 +32,11 @@ object DatabaseBackupExporter {
 
             // Flush any pending WAL frames before copying the raw .db file
             runCatching {
-                ExpenseDatabaseHelper(context).writableDatabase
-                    .rawQuery("PRAGMA wal_checkpoint(FULL)", null)
-                    .use { it.moveToFirst() }
+                ExpenseDatabaseHelper(context).use { helper ->
+                    helper.writableDatabase
+                        .rawQuery("PRAGMA wal_checkpoint(FULL)", null)
+                        .use { it.moveToFirst() }
+                }
             }
 
             val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -81,6 +85,43 @@ object DatabaseBackupExporter {
                     }
                 }
                 "Downloads/$BACKUP_SUBDIR/$exportFileName"
+            }
+        }
+    }
+
+    /**
+     * Copies a user-selected backup document [uri] into a temporary cache file and validates
+     * its SQLite header before repository import runs.
+     */
+    suspend fun stageImportFromUri(context: Context, uri: Uri): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val stagedFile = File(context.cacheDir, "pending_import_${System.currentTimeMillis()}.db")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    val headerBuffer = ByteArray(SQLITE_HEADER.size)
+                    var readTotal = 0
+                    while (readTotal < headerBuffer.size) {
+                        val n = input.read(headerBuffer, readTotal, headerBuffer.size - readTotal)
+                        if (n <= 0) break
+                        readTotal += n
+                    }
+                    if (readTotal < SQLITE_HEADER.size || !headerBuffer.contentEquals(SQLITE_HEADER)) {
+                        error("Selected file is not a valid SQLite backup")
+                    }
+
+                    FileOutputStream(stagedFile).use { out ->
+                        out.write(headerBuffer, 0, readTotal)
+                        input.copyTo(out)
+                    }
+                } ?: error("Unable to open selected backup file")
+
+                if (stagedFile.length() < 100L) {
+                    error("Selected backup file is empty or incomplete")
+                }
+                stagedFile
+            } catch (t: Throwable) {
+                stagedFile.delete()
+                throw t
             }
         }
     }

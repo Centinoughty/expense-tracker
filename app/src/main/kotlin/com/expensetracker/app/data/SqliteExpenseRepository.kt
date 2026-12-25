@@ -20,6 +20,7 @@ import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.RecurringProcessResult
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.Transaction
+import com.expensetracker.core.model.TransactionCursor
 import com.expensetracker.core.model.TransactionPage
 import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.model.UserSettings
@@ -27,6 +28,7 @@ import com.expensetracker.core.validation.InputValidator
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -42,6 +44,8 @@ class SqliteExpenseRepository(
     private val dbHelper: ExpenseDatabaseHelper = ExpenseDatabaseHelper(context),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) : ExpenseRepository {
+
+    private val dbSwapLock = Any()
 
     override suspend fun initialize(): Result<LocalDatabaseInfo> = withContext(ioDispatcher) {
         runCatching {
@@ -288,7 +292,7 @@ class SqliteExpenseRepository(
     }
 
     override suspend fun getTransactionsPage(
-        page: Int,
+        cursor: TransactionCursor?,
         pageSize: Int,
         typeFilter: TransactionType?,
         searchQuery: String?,
@@ -297,36 +301,34 @@ class SqliteExpenseRepository(
         typesFilter: Collection<TransactionType>?
     ): Result<TransactionPage> = withContext(ioDispatcher) {
         runCatching {
-            val safePage = page.coerceAtLeast(0)
             val safePageSize = pageSize.coerceIn(1, 200)
-            val offset = safePage * safePageSize
 
-            val clauses = mutableListOf<String>()
-            val args = mutableListOf<String>()
+            val filterClauses = mutableListOf<String>()
+            val filterArgs = mutableListOf<String>()
 
             if (!typesFilter.isNullOrEmpty()) {
                 val placeholders = typesFilter.joinToString(",") { "?" }
-                clauses.add("t.${ExpenseDatabaseHelper.COL_TYPE} IN ($placeholders)")
-                typesFilter.forEach { args.add(it.name) }
+                filterClauses.add("t.${ExpenseDatabaseHelper.COL_TYPE} IN ($placeholders)")
+                typesFilter.forEach { filterArgs.add(it.name) }
             } else if (typeFilter != null) {
-                clauses.add("t.${ExpenseDatabaseHelper.COL_TYPE} = ?")
-                args.add(typeFilter.name)
+                filterClauses.add("t.${ExpenseDatabaseHelper.COL_TYPE} = ?")
+                filterArgs.add(typeFilter.name)
             }
 
             if (startInclusive != null) {
-                clauses.add("t.${ExpenseDatabaseHelper.COL_CREATED_AT} >= ?")
-                args.add(startInclusive.toEpochMilli().toString())
+                filterClauses.add("t.${ExpenseDatabaseHelper.COL_CREATED_AT} >= ?")
+                filterArgs.add(startInclusive.toEpochMilli().toString())
             }
 
             if (endExclusive != null) {
-                clauses.add("t.${ExpenseDatabaseHelper.COL_CREATED_AT} < ?")
-                args.add(endExclusive.toEpochMilli().toString())
+                filterClauses.add("t.${ExpenseDatabaseHelper.COL_CREATED_AT} < ?")
+                filterArgs.add(endExclusive.toEpochMilli().toString())
             }
 
             val trimmedSearch = searchQuery?.trim().orEmpty()
             if (trimmedSearch.isNotEmpty()) {
                 val pattern = "%${trimmedSearch.lowercase()}%"
-                clauses.add(
+                filterClauses.add(
                     "(LOWER(COALESCE(t.${ExpenseDatabaseHelper.COL_TAG_OR_SOURCE}, '')) LIKE ? " +
                         "OR LOWER(COALESCE(t.${ExpenseDatabaseHelper.COL_NOTE}, '')) LIKE ? " +
                         "OR LOWER(COALESCE(a.${ExpenseDatabaseHelper.COL_NAME}, '')) LIKE ? " +
@@ -335,54 +337,88 @@ class SqliteExpenseRepository(
                         "OR LOWER(COALESCE(ta.${ExpenseDatabaseHelper.COL_SHORT_NAME}, '')) LIKE ? " +
                         "OR t.${ExpenseDatabaseHelper.COL_AMOUNT} LIKE ?)"
                 )
-                repeat(7) { args.add(pattern) }
+                repeat(7) { filterArgs.add(pattern) }
             }
 
-            val fromJoin = """
-                FROM ${ExpenseDatabaseHelper.TABLE_TRANSACTIONS} t
-                LEFT JOIN ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} a
-                    ON t.${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = a.${ExpenseDatabaseHelper.COL_ID}
-                LEFT JOIN ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} ta
-                    ON t.${ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID} = ta.${ExpenseDatabaseHelper.COL_ID}
-            """.trimIndent()
-
-            val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
-            val db = dbHelper.readableDatabase
-
-            val totalCount = db.rawQuery(
-                "SELECT COUNT(*) $fromJoin $whereSql",
-                args.toTypedArray()
-            ).use { cursor ->
-                if (cursor.moveToFirst()) cursor.getInt(0) else 0
-            }
-
-            val queryArgs = args + listOf((safePageSize + 1).toString(), offset.toString())
-            val pageSql = """
-                SELECT ${TRANSACTION_JOIN_PROJECTION}
-                $fromJoin
-                $whereSql
-                ORDER BY t.${ExpenseDatabaseHelper.COL_CREATED_AT} DESC, t.${ExpenseDatabaseHelper.COL_ID} DESC
-                LIMIT ? OFFSET ?
-            """.trimIndent()
-
-            val rows = mutableListOf<Transaction>()
-            db.rawQuery(pageSql, queryArgs.toTypedArray()).use { cursor ->
-                while (cursor.moveToNext()) {
-                    rows.add(cursor.toTransaction())
-                }
-            }
-
-            val hasMore = rows.size > safePageSize
-            val items = if (hasMore) rows.take(safePageSize) else rows
-
-            TransactionPage(
-                items = items,
-                page = safePage,
-                pageSize = safePageSize,
-                hasMore = hasMore,
-                totalCount = totalCount
+            queryTransactionsPage(
+                filterClauses = filterClauses,
+                filterArgs = filterArgs,
+                cursor = cursor,
+                pageSize = pageSize
             )
         }
+    }
+
+    private fun queryTransactionsPage(
+        filterClauses: List<String>,
+        filterArgs: List<String>,
+        cursor: TransactionCursor?,
+        pageSize: Int
+    ): TransactionPage {
+        val safePageSize = pageSize.coerceIn(1, 500)
+        val fromJoin = """
+            FROM ${ExpenseDatabaseHelper.TABLE_TRANSACTIONS} t
+            LEFT JOIN ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} a
+                ON t.${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = a.${ExpenseDatabaseHelper.COL_ID}
+            LEFT JOIN ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} ta
+                ON t.${ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID} = ta.${ExpenseDatabaseHelper.COL_ID}
+        """.trimIndent()
+
+        val filterWhereSql = if (filterClauses.isEmpty()) "" else "WHERE ${filterClauses.joinToString(" AND ")}"
+        val db = dbHelper.readableDatabase
+
+        val totalCount = db.rawQuery(
+            "SELECT COUNT(*) $fromJoin $filterWhereSql",
+            filterArgs.toTypedArray()
+        ).use { countCursor ->
+            if (countCursor.moveToFirst()) countCursor.getInt(0) else 0
+        }
+
+        val pageClauses = filterClauses.toMutableList()
+        val pageArgs = filterArgs.toMutableList()
+        if (cursor != null) {
+            pageClauses.add(
+                "(t.${ExpenseDatabaseHelper.COL_CREATED_AT} < ? " +
+                    "OR (t.${ExpenseDatabaseHelper.COL_CREATED_AT} = ? AND t.${ExpenseDatabaseHelper.COL_ID} < ?))"
+            )
+            val ts = cursor.createdAtEpochMs.toString()
+            pageArgs.add(ts)
+            pageArgs.add(ts)
+            pageArgs.add(cursor.id.toString())
+        }
+        val pageWhereSql = if (pageClauses.isEmpty()) "" else "WHERE ${pageClauses.joinToString(" AND ")}"
+        val queryArgs = pageArgs + listOf((safePageSize + 1).toString())
+
+        val pageSql = """
+            SELECT ${TRANSACTION_JOIN_PROJECTION}
+            $fromJoin
+            $pageWhereSql
+            ORDER BY t.${ExpenseDatabaseHelper.COL_CREATED_AT} DESC, t.${ExpenseDatabaseHelper.COL_ID} DESC
+            LIMIT ?
+        """.trimIndent()
+
+        val rows = mutableListOf<Transaction>()
+        db.rawQuery(pageSql, queryArgs.toTypedArray()).use { rowCursor ->
+            while (rowCursor.moveToNext()) {
+                rows.add(rowCursor.toTransaction())
+            }
+        }
+
+        val hasMore = rows.size > safePageSize
+        val items = if (hasMore) rows.take(safePageSize) else rows
+        val nextCursor = if (hasMore) {
+            items.lastOrNull()?.let { TransactionCursor(it.createdAt.toEpochMilli(), it.id) }
+        } else {
+            null
+        }
+
+        return TransactionPage(
+            items = items,
+            nextCursor = nextCursor,
+            pageSize = safePageSize,
+            hasMore = hasMore,
+            totalCount = totalCount
+        )
     }
 
     override suspend fun getTransactionsInRange(
@@ -426,6 +462,168 @@ class SqliteExpenseRepository(
                 offset += safePageSize
             }
             collected
+        }
+    }
+
+    override suspend fun updateTransaction(
+        id: Long,
+        amount: BigDecimal,
+        accountId: Long,
+        targetAccountId: Long?,
+        tagOrSource: String?,
+        note: String?,
+        createdAt: Instant
+    ): Result<Transaction> = withContext(ioDispatcher) {
+        runCatching {
+            val scaledAmount = amount.setScale(2, RoundingMode.HALF_UP)
+            require(scaledAmount > BigDecimal.ZERO) { "Amount must be greater than zero" }
+            require(scaledAmount <= InputValidator.MAX_AMOUNT) { "Amount cannot exceed 9999999.99" }
+            val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() }
+
+            val db = dbHelper.writableDatabase
+            db.beginTransaction()
+            try {
+                val querySql = """
+                    SELECT $TRANSACTION_JOIN_PROJECTION
+                    FROM ${ExpenseDatabaseHelper.TABLE_TRANSACTIONS} t
+                    LEFT JOIN ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} a
+                        ON t.${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = a.${ExpenseDatabaseHelper.COL_ID}
+                    LEFT JOIN ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} ta
+                        ON t.${ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID} = ta.${ExpenseDatabaseHelper.COL_ID}
+                    WHERE t.${ExpenseDatabaseHelper.COL_ID} = ?
+                """.trimIndent()
+
+                val existing = db.rawQuery(querySql, arrayOf(id.toString())).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.toTransaction() else null
+                } ?: error("Transaction not found")
+
+                var resolvedTagOrSource = existing.tagOrSource
+                var resolvedAccountId = existing.accountId
+                var resolvedTargetId: Long? = existing.targetAccountId
+
+                when (existing.type) {
+                    TransactionType.EXPENSE -> {
+                        val wallet = queryAccountById(db, accountId) ?: error("Wallet not found")
+                        require(wallet.isActive && !wallet.isDebt) {
+                            "Select an active regular wallet or credit card"
+                        }
+                        if (wallet.isCreditCard) {
+                            val limit = wallet.creditLimit
+                            if (limit != null) {
+                                val currentUsed = queryCreditCardUsedBalance(db, wallet.id)
+                                val priorCardExpense = if (existing.accountId == wallet.id) existing.amount else BigDecimal.ZERO
+                                val otherUsed = currentUsed.subtract(priorCardExpense).max(BigDecimal.ZERO)
+                                val available = limit.subtract(otherUsed).max(BigDecimal.ZERO)
+                                    .setScale(2, RoundingMode.HALF_UP)
+                                require(otherUsed.add(scaledAmount) <= limit) {
+                                    "Exceeds credit limit (${available.toPlainString()} available)"
+                                }
+                            }
+                        }
+                        resolvedAccountId = wallet.id
+                        resolvedTargetId = null
+                        resolvedTagOrSource = InputValidator.normalizeCategoryName(tagOrSource).ifEmpty { null }
+                    }
+
+                    TransactionType.INCOME -> {
+                        val wallet = queryAccountById(db, accountId) ?: error("Wallet not found")
+                        require(wallet.isActive && !wallet.isDebt && !wallet.isCreditCard) {
+                            "Income can only be stored in an active debit wallet"
+                        }
+                        resolvedAccountId = wallet.id
+                        resolvedTargetId = null
+                        resolvedTagOrSource = InputValidator.normalizeCategoryName(tagOrSource).ifEmpty { null }
+                    }
+
+                    TransactionType.TRANSFER -> {
+                        val fromAcc = queryAccountById(db, accountId) ?: error("Source wallet not found")
+                        val targetId = targetAccountId ?: error("Destination wallet is required")
+                        val toAcc = queryAccountById(db, targetId) ?: error("Destination wallet not found")
+                        require(fromAcc.id != toAcc.id) { "Source and destination wallets must differ" }
+                        require(fromAcc.isActive && !fromAcc.isDebt && !fromAcc.isCreditCard &&
+                            toAcc.isActive && !toAcc.isDebt && !toAcc.isCreditCard) {
+                            "Transfers require active regular debit wallets"
+                        }
+                        resolvedAccountId = fromAcc.id
+                        resolvedTargetId = toAcc.id
+                        resolvedTagOrSource = "${fromAcc.shortName} → ${toAcc.shortName}"
+                    }
+
+                    TransactionType.CREDIT_CARD_SETTLEMENT -> {
+                        val fromAcc = queryAccountById(db, accountId) ?: error("Funding wallet not found")
+                        val cardId = targetAccountId ?: error("Credit card is required")
+                        val cardAcc = queryAccountById(db, cardId) ?: error("Credit card not found")
+                        require(fromAcc.isActive && !fromAcc.isDebt && !fromAcc.isCreditCard) {
+                            "Select an active regular debit wallet to pay from"
+                        }
+                        require(cardAcc.isActive && !cardAcc.isDebt && cardAcc.isCreditCard) {
+                            "Target account must be an active credit card"
+                        }
+                        val currentUsed = queryCreditCardUsedBalance(db, cardAcc.id)
+                        val priorSettlement = if (existing.targetAccountId == cardAcc.id) existing.amount else BigDecimal.ZERO
+                        val maxSettleable = currentUsed.add(priorSettlement).setScale(2, RoundingMode.HALF_UP)
+                        require(scaledAmount <= maxSettleable) {
+                            "Settlement exceeds card unsettled balance (${maxSettleable.toPlainString()})"
+                        }
+                        resolvedAccountId = fromAcc.id
+                        resolvedTargetId = cardAcc.id
+                        resolvedTagOrSource = "${fromAcc.shortName} -> ${cardAcc.shortName}"
+                    }
+
+                    TransactionType.DEBT_REPAYMENT,
+                    TransactionType.DEBT_LENDING,
+                    TransactionType.DEBT_COLLECTION,
+                    TransactionType.DEBT_BORROWING -> {
+                        error("Debt entries are managed inside Debt Management")
+                    }
+                }
+
+                val values = ContentValues().apply {
+                    put(ExpenseDatabaseHelper.COL_AMOUNT, scaledAmount.toPlainString())
+                    put(ExpenseDatabaseHelper.COL_ACCOUNT_ID, resolvedAccountId)
+                    if (resolvedTargetId != null) {
+                        put(ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID, resolvedTargetId)
+                    } else {
+                        putNull(ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID)
+                    }
+                    if (resolvedTagOrSource != null) {
+                        put(ExpenseDatabaseHelper.COL_TAG_OR_SOURCE, resolvedTagOrSource)
+                    } else {
+                        putNull(ExpenseDatabaseHelper.COL_TAG_OR_SOURCE)
+                    }
+                    if (cleanNote != null) {
+                        put(ExpenseDatabaseHelper.COL_NOTE, cleanNote)
+                    } else {
+                        putNull(ExpenseDatabaseHelper.COL_NOTE)
+                    }
+                    put(ExpenseDatabaseHelper.COL_CREATED_AT, createdAt.toEpochMilli())
+                }
+                db.update(
+                    ExpenseDatabaseHelper.TABLE_TRANSACTIONS,
+                    values,
+                    "${ExpenseDatabaseHelper.COL_ID} = ?",
+                    arrayOf(id.toString())
+                )
+
+                if (resolvedTagOrSource != null &&
+                    (existing.type == TransactionType.EXPENSE || existing.type == TransactionType.INCOME)
+                ) {
+                    val nowMs = System.currentTimeMillis()
+                    if (existing.type == TransactionType.EXPENSE) {
+                        upsertTag(db, resolvedTagOrSource, nowMs)
+                    }
+                    ensureCategoryExists(db, resolvedTagOrSource, existing.type, nowMs)
+                }
+
+                val updated = db.rawQuery(querySql, arrayOf(id.toString())).use { cursor ->
+                    if (cursor.moveToFirst()) cursor.toTransaction() else null
+                } ?: error("Transaction not found")
+
+                db.setTransactionSuccessful()
+                updated
+            } finally {
+                db.endTransaction()
+            }
         }
     }
 
@@ -1512,31 +1710,26 @@ class SqliteExpenseRepository(
     override suspend fun getTransactionsForAccount(
         accountId: Long,
         limit: Int
-    ): Result<List<Transaction>> = withContext(ioDispatcher) {
+    ): Result<List<Transaction>> = getTransactionsForAccountPage(
+        accountId = accountId,
+        cursor = null,
+        pageSize = limit
+    ).map { it.items }
+
+    override suspend fun getTransactionsForAccountPage(
+        accountId: Long,
+        cursor: TransactionCursor?,
+        pageSize: Int
+    ): Result<TransactionPage> = withContext(ioDispatcher) {
         runCatching {
-            val safeLimit = limit.coerceIn(1, 500)
-            val sql = """
-                SELECT ${TRANSACTION_JOIN_PROJECTION}
-                FROM ${ExpenseDatabaseHelper.TABLE_TRANSACTIONS} t
-                LEFT JOIN ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} a
-                    ON t.${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = a.${ExpenseDatabaseHelper.COL_ID}
-                LEFT JOIN ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} ta
-                    ON t.${ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID} = ta.${ExpenseDatabaseHelper.COL_ID}
-                WHERE t.${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = ?
-                   OR t.${ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID} = ?
-                ORDER BY t.${ExpenseDatabaseHelper.COL_CREATED_AT} DESC, t.${ExpenseDatabaseHelper.COL_ID} DESC
-                LIMIT ?
-            """.trimIndent()
-            val list = mutableListOf<Transaction>()
-            dbHelper.readableDatabase.rawQuery(
-                sql,
-                arrayOf(accountId.toString(), accountId.toString(), safeLimit.toString())
-            ).use { cursor ->
-                while (cursor.moveToNext()) {
-                    list.add(cursor.toTransaction())
-                }
-            }
-            list
+            queryTransactionsPage(
+                filterClauses = listOf(
+                    "(t.${ExpenseDatabaseHelper.COL_ACCOUNT_ID} = ? OR t.${ExpenseDatabaseHelper.COL_TARGET_ACCOUNT_ID} = ?)"
+                ),
+                filterArgs = listOf(accountId.toString(), accountId.toString()),
+                cursor = cursor,
+                pageSize = pageSize
+            )
         }
     }
 
@@ -2156,6 +2349,201 @@ class SqliteExpenseRepository(
             "${ExpenseDatabaseHelper.COL_ID} = ?",
             arrayOf(borrowingId.toString())
         )
+    }
+
+    override suspend fun isDatabaseEmpty(): Result<Boolean> = withContext(ioDispatcher) {
+        runCatching {
+            synchronized(dbSwapLock) {
+                isDatabaseEmptyInternal(dbHelper.readableDatabase)
+            }
+        }
+    }
+
+    override suspend fun importDatabaseFromFile(sourcePath: String): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            val sourceFile = File(sourcePath)
+            if (!sourceFile.exists() || !sourceFile.isFile || sourceFile.length() < 100L) {
+                error("Selected backup file is missing or incomplete")
+            }
+            if (!hasSqliteHeader(sourceFile)) {
+                error("Selected file is not a valid SQLite backup")
+            }
+
+            synchronized(dbSwapLock) {
+                check(isDatabaseEmptyInternal(dbHelper.readableDatabase)) {
+                    "Import is only allowed when the database is empty"
+                }
+
+                val upgradeStaging = File(context.cacheDir, "import_upgrade_${System.nanoTime()}.db")
+                var rollbackFile: File? = null
+                try {
+                    deleteSqliteSidecarFiles(upgradeStaging)
+                    sourceFile.copyTo(upgradeStaging, overwrite = true)
+
+                    validateBackupSchema(upgradeStaging)
+                    upgradeAndVerifyBackup(upgradeStaging)
+
+                    check(isDatabaseEmptyInternal(dbHelper.readableDatabase)) {
+                        "Import is only allowed when the database is empty"
+                    }
+
+                    val liveDbFile = context.getDatabasePath(ExpenseDatabaseHelper.DATABASE_NAME)
+                    liveDbFile.parentFile?.mkdirs()
+                    if (liveDbFile.exists()) {
+                        rollbackFile = File(context.cacheDir, "import_rollback_${System.nanoTime()}.db").also { rb ->
+                            dbHelper.close()
+                            deleteSqliteSidecarFiles(liveDbFile)
+                            liveDbFile.copyTo(rb, overwrite = true)
+                        }
+                    } else {
+                        dbHelper.close()
+                        deleteSqliteSidecarFiles(liveDbFile)
+                    }
+
+                    try {
+                        val tempTarget = File(liveDbFile.parentFile, "${liveDbFile.name}.import.tmp")
+                        upgradeStaging.copyTo(tempTarget, overwrite = true)
+                        if (!tempTarget.renameTo(liveDbFile)) {
+                            tempTarget.copyTo(liveDbFile, overwrite = true)
+                            tempTarget.delete()
+                        }
+                        deleteSqliteSidecarFiles(liveDbFile)
+
+                        val reopened = dbHelper.writableDatabase
+                        reopened.rawQuery("SELECT COUNT(*) FROM ${ExpenseDatabaseHelper.TABLE_TRANSACTIONS}", null)
+                            .use { it.moveToFirst() }
+                    } catch (swapError: Throwable) {
+                        dbHelper.close()
+                        deleteSqliteSidecarFiles(liveDbFile)
+                        rollbackFile?.let { rb ->
+                            if (rb.exists()) {
+                                rb.copyTo(liveDbFile, overwrite = true)
+                            }
+                        }
+                        runCatching { dbHelper.writableDatabase }
+                        throw swapError
+                    }
+                } finally {
+                    deleteSqliteSidecarFiles(upgradeStaging)
+                    upgradeStaging.delete()
+                    rollbackFile?.delete()
+                }
+                Unit
+            }
+        }
+    }
+
+    private fun isDatabaseEmptyInternal(db: SQLiteDatabase): Boolean {
+        val zeroCountTables = listOf(
+            ExpenseDatabaseHelper.TABLE_TRANSACTIONS,
+            ExpenseDatabaseHelper.TABLE_DEBT_BORROWINGS,
+            ExpenseDatabaseHelper.TABLE_DEBT_REPAYMENTS,
+            ExpenseDatabaseHelper.TABLE_BUDGETS,
+            ExpenseDatabaseHelper.TABLE_RECURRING_TRANSACTIONS,
+            ExpenseDatabaseHelper.TABLE_CATEGORIES,
+            ExpenseDatabaseHelper.TABLE_TAGS,
+            ExpenseDatabaseHelper.TABLE_CREDIT_CARD_REMINDERS
+        )
+        for (table in zeroCountTables) {
+            val count = querySingleLong(db, "SELECT COUNT(*) FROM $table")
+            if (count > 0L) return false
+        }
+        val regularAccounts = querySingleLong(
+            db,
+            "SELECT COUNT(*) FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} WHERE ${ExpenseDatabaseHelper.COL_IS_DEBT} = 0"
+        )
+        if (regularAccounts > 1L) return false
+        val creditCards = querySingleLong(
+            db,
+            "SELECT COUNT(*) FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS} WHERE ${ExpenseDatabaseHelper.COL_IS_DEBT} = 0 AND ${ExpenseDatabaseHelper.COL_IS_CREDIT_CARD} = 1"
+        )
+        return creditCards == 0L
+    }
+
+    private fun querySingleLong(db: SQLiteDatabase, sql: String): Long {
+        return db.rawQuery(sql, null).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getLong(0) else 0L
+        }
+    }
+
+    private fun hasSqliteHeader(file: File): Boolean {
+        val expected = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+        val buffer = ByteArray(expected.size)
+        val read = file.inputStream().use { it.read(buffer) }
+        return read == expected.size && buffer.contentEquals(expected)
+    }
+
+    private fun validateBackupSchema(dbFile: File) {
+        SQLiteDatabase.openDatabase(
+            dbFile.absolutePath,
+            null,
+            SQLiteDatabase.OPEN_READONLY
+        ).use { roDb ->
+            val quickCheck = roDb.rawQuery("PRAGMA quick_check", null).use { c ->
+                if (c.moveToFirst()) c.getString(0).orEmpty() else ""
+            }
+            if (!quickCheck.equals("ok", ignoreCase = true)) {
+                error("Selected backup file appears corrupted")
+            }
+
+            val version = roDb.rawQuery("PRAGMA user_version", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+            if (version <= 0) {
+                error("Selected file is not an Expense Tracker backup")
+            }
+            if (version > ExpenseDatabaseHelper.DATABASE_VERSION) {
+                error("Backup was created by a newer version of the app")
+            }
+
+            val tableNames = mutableSetOf<String>()
+            roDb.rawQuery(
+                "SELECT name FROM sqlite_master WHERE type = 'table'",
+                null
+            ).use { c ->
+                while (c.moveToNext()) {
+                    tableNames.add(c.getString(0).orEmpty())
+                }
+            }
+            if (ExpenseDatabaseHelper.TABLE_TRANSACTIONS !in tableNames ||
+                ExpenseDatabaseHelper.TABLE_USER_SETTINGS !in tableNames
+            ) {
+                error("Selected file does not contain Expense Tracker tables")
+            }
+
+            val txCols = mutableSetOf<String>()
+            roDb.rawQuery("PRAGMA table_info(${ExpenseDatabaseHelper.TABLE_TRANSACTIONS})", null).use { c ->
+                val nameIdx = c.getColumnIndex("name")
+                while (c.moveToNext()) {
+                    if (nameIdx >= 0) txCols.add(c.getString(nameIdx).orEmpty())
+                }
+            }
+            if (ExpenseDatabaseHelper.COL_TYPE !in txCols ||
+                ExpenseDatabaseHelper.COL_AMOUNT !in txCols ||
+                ExpenseDatabaseHelper.COL_CREATED_AT !in txCols
+            ) {
+                error("Selected file has an incompatible transaction schema")
+            }
+        }
+    }
+
+    private fun upgradeAndVerifyBackup(dbFile: File) {
+        ExpenseDatabaseHelper(context, dbFile.absolutePath).use { stagingHelper ->
+            val upgradedDb = stagingHelper.writableDatabase
+            upgradedDb.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { it.moveToFirst() }
+            upgradedDb.rawQuery("SELECT COUNT(*) FROM ${ExpenseDatabaseHelper.TABLE_ACCOUNTS}", null)
+                .use { it.moveToFirst() }
+            upgradedDb.rawQuery("SELECT COUNT(*) FROM ${ExpenseDatabaseHelper.TABLE_TRANSACTIONS}", null)
+                .use { it.moveToFirst() }
+            upgradedDb.rawQuery("SELECT COUNT(*) FROM ${ExpenseDatabaseHelper.TABLE_USER_SETTINGS}", null)
+                .use { it.moveToFirst() }
+        }
+    }
+
+    private fun deleteSqliteSidecarFiles(dbFile: File) {
+        listOf("-wal", "-shm", "-journal").forEach { suffix ->
+            File("${dbFile.path}$suffix").delete()
+        }
     }
 
     override suspend fun deleteAllData(): Result<Unit> = withContext(ioDispatcher) {

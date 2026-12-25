@@ -10,9 +10,12 @@ import com.expensetracker.core.validation.InputValidator
  * Local SQLite database helper writing directly to `expense_tracker.db` on device storage.
  * Requires no external or local server.
  */
-class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
+class ExpenseDatabaseHelper(
+    context: Context,
+    databaseName: String = DATABASE_NAME
+) : SQLiteOpenHelper(
     context,
-    DATABASE_NAME,
+    databaseName,
     null,
     DATABASE_VERSION
 ) {
@@ -124,6 +127,12 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
             """
             CREATE INDEX IF NOT EXISTS idx_transactions_created_at
             ON $TABLE_TRANSACTIONS ($COL_CREATED_AT DESC)
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE INDEX IF NOT EXISTS idx_transactions_created_id
+            ON $TABLE_TRANSACTIONS ($COL_CREATED_AT DESC, $COL_ID DESC)
             """.trimIndent()
         )
         db.execSQL(
@@ -298,6 +307,14 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
         }
         if (oldVersion < 10) {
             recreateTransactionsTable(db, "v10")
+        }
+        if (oldVersion < 11) {
+            db.execSQL(
+                """
+                CREATE INDEX IF NOT EXISTS idx_transactions_created_id
+                ON $TABLE_TRANSACTIONS ($COL_CREATED_AT DESC, $COL_ID DESC)
+                """.trimIndent()
+            )
         }
     }
 
@@ -533,7 +550,7 @@ class ExpenseDatabaseHelper(context: Context) : SQLiteOpenHelper(
 
     companion object {
         const val DATABASE_NAME = "expense_tracker.db"
-        const val DATABASE_VERSION = 10
+        const val DATABASE_VERSION = 11
 
         const val TABLE_ACCOUNTS = "accounts"
         const val COL_SERIAL_NUMBER = "serial_number"
