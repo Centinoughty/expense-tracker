@@ -2,6 +2,7 @@ package com.expensetracker.app
 
 import com.expensetracker.app.data.LocalConfigStore
 import com.expensetracker.app.ui.state.AnalyticsViewMode
+import com.expensetracker.app.ui.state.AutoLockOptions
 import com.expensetracker.app.ui.state.DetailsTab
 import com.expensetracker.app.ui.state.MainViewModel
 import com.expensetracker.app.ui.state.ProfileSubPage
@@ -25,6 +26,7 @@ import com.expensetracker.core.model.RecurringProcessResult
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
+import com.expensetracker.core.model.TransactionCursor
 import com.expensetracker.core.model.TransactionPage
 import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.model.UserSettings
@@ -465,18 +467,20 @@ class MainViewModelTest {
         assertEquals(listOf("Main", "Bank", "Cash"), vm.uiState.value.accounts.map { it.name })
         assertEquals(listOf(1, 2, 3), vm.uiState.value.accounts.map { it.serialNumber })
 
-        // Switch to Details view + enable PIN, verify < 10 min keeps session open and >= 10 min locks + returns home
+        // Switch to Details view + enable PIN, simulate minimizing/screen-locking and verify timeout locks + returns home
         vm.setSecurityPin("1234")
         vm.setShowDetailsView(true)
         assertTrue(vm.uiState.value.showDetailsView)
 
+        val timeoutMs = vm.uiState.value.autoLockTimeoutMs
         val t0 = 1_000_000L
-        vm.recordUserActivity(t0)
-        vm.checkInactivityAndLock(t0 + MainViewModel.INACTIVITY_TIMEOUT_MS - 1_000L)
+        vm.onAppBackgrounded(t0)
+        vm.checkInactivityAndLock(t0 + timeoutMs - 1_000L)
         assertFalse(vm.uiState.value.isAppLocked)
         assertTrue(vm.uiState.value.showDetailsView)
 
-        vm.checkInactivityAndLock(t0 + MainViewModel.INACTIVITY_TIMEOUT_MS)
+        vm.onAppBackgrounded(t0)
+        vm.checkInactivityAndLock(t0 + timeoutMs)
         assertTrue(vm.uiState.value.isAppLocked)
         assertFalse(vm.uiState.value.showDetailsView)
         assertNull(vm.uiState.value.selectedQuickAccountId)
@@ -907,11 +911,439 @@ class MainViewModelTest {
         assertTrue(vm.uiState.value.debtBorrowings.isEmpty())
     }
 
+    @Test
+    fun `cursor pagination loads 50 entries initially and advances cleanly when new entries arrive`() = runTest {
+        assertEquals(50, ExpenseRepository.DEFAULT_PAGE_SIZE)
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        // Seed 65 dated expenses across two days
+        repeat(65) { idx ->
+            val date = LocalDate.of(2026, 12, 1).plusDays((idx / 5).toLong())
+            repo.insertDatedExpense(BigDecimal("10.00"), "tag-$idx", date)
+        }
+
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.loadFirstTransactionsPage()
+        advanceUntilIdle()
+
+        assertEquals(50, vm.uiState.value.transactions.size)
+        assertEquals(65, vm.uiState.value.totalTransactionCount)
+        assertTrue(vm.uiState.value.hasMoreTransactions)
+
+        // Insert a brand-new expense before loading page 2 — cursor must NOT shift or duplicate item #50
+        repo.addExpense(BigDecimal("99.00"), "newest", null, 1L)
+        vm.loadNextTransactionsPage()
+        advanceUntilIdle()
+
+        val loaded = vm.uiState.value.transactions
+        assertEquals(65, loaded.size)
+        assertEquals(65, loaded.map { it.id }.distinct().size)
+        assertFalse(vm.uiState.value.hasMoreTransactions)
+    }
+
+    @Test
+    fun `updateTransaction edits amount, wallet, category, note, and date cleanly and enforces card limits`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        vm.addAccount("Cash", "CASH")
+        vm.addCreditCardAccount("Card", "CC", "500", "5", "20", 1L)
+        advanceUntilIdle()
+
+        val mainWallet = vm.uiState.value.activeFundingAccounts.first { it.name == "Main" }
+        val cashWallet = vm.uiState.value.activeFundingAccounts.first { it.name == "Cash" }
+        val creditCard = vm.uiState.value.activeCreditCards.first()
+
+        val alerts = mutableListOf<List<BudgetAlert>>()
+        val collectorJob = launch {
+            vm.budgetAlerts.collect { alerts.add(it) }
+        }
+
+        vm.saveMonthlyBudget("transport", "100")
+        vm.onExpenseAmountChanged("90")
+        vm.submitExpense()
+        advanceUntilIdle()
+
+        val untaggedExpense = vm.uiState.value.transactions.first()
+        val yesterday = LocalDate.now().minusDays(1)
+
+        // Edit tag, amount (via expression), wallet, note, and backdate to yesterday
+        vm.updateTransaction(
+            transaction = untaggedExpense,
+            rawAmount = "45+45",
+            accountId = cashWallet.id,
+            rawTagOrSource = "  Transport Cab  ",
+            rawNote = "Airport cab",
+            newDate = yesterday
+        )
+        advanceUntilIdle()
+
+        val edited = vm.uiState.value.transactions.first { it.id == untaggedExpense.id }
+        assertEquals(BigDecimal("90.00"), edited.amount)
+        assertEquals(cashWallet.id, edited.accountId)
+        assertEquals("transport-cab", edited.tagOrSource)
+        assertEquals("Airport cab", edited.note)
+        assertEquals(yesterday, edited.createdAt.atZone(java.time.ZoneId.systemDefault()).toLocalDate())
+        assertEquals(BigDecimal("0.00"), vm.uiState.value.accounts.first { it.id == mainWallet.id }.balance)
+        assertEquals(BigDecimal("-90.00"), vm.uiState.value.accounts.first { it.id == cashWallet.id }.balance)
+
+        // Switching tag to budgeted category triggers 80% alert
+        vm.updateTransaction(
+            transaction = edited,
+            rawAmount = "90",
+            accountId = cashWallet.id,
+            rawTagOrSource = "transport",
+            rawNote = "Airport cab",
+            newDate = LocalDate.now()
+        )
+        advanceUntilIdle()
+        assertEquals(1, alerts.size)
+        assertEquals(80, alerts.first().first().thresholdPercent)
+
+        // Moving expense onto credit card above credit limit fails without corrupting state
+        var rejectedMessage: String? = null
+        vm.updateTransaction(
+            transaction = vm.uiState.value.transactions.first { it.id == untaggedExpense.id },
+            rawAmount = "600",
+            accountId = creditCard.id,
+            rawTagOrSource = "transport",
+            rawNote = "Too large",
+            newDate = LocalDate.now(),
+            onError = { rejectedMessage = it }
+        )
+        advanceUntilIdle()
+        assertTrue(rejectedMessage?.contains("limit", ignoreCase = true) == true)
+        assertEquals(cashWallet.id, vm.uiState.value.transactions.first { it.id == untaggedExpense.id }.accountId)
+
+        // Clearing tag on income works too
+        vm.onIncomeAmountChanged("500")
+        vm.onIncomeSourceChanged("bonus")
+        vm.submitIncome(mainWallet.id)
+        advanceUntilIdle()
+        val incomeTx = vm.uiState.value.transactions.first { it.type == TransactionType.INCOME }
+        vm.updateTransaction(
+            transaction = incomeTx,
+            rawAmount = "500",
+            accountId = cashWallet.id,
+            rawTagOrSource = "Side Hustle",
+            rawNote = "Design gig",
+            newDate = yesterday
+        )
+        advanceUntilIdle()
+        val editedIncome = vm.uiState.value.transactions.first { it.id == incomeTx.id }
+        assertEquals("side-hustle", editedIncome.tagOrSource)
+        assertEquals("Design gig", editedIncome.note)
+        assertEquals(cashWallet.id, editedIncome.accountId)
+
+        collectorJob.cancel()
+    }
+
+    @Test
+    fun `inline math expressions auto-calculate and quick notes save on expense and income`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        // Inline math with operators & tax percentage in quick expense entry + note
+        vm.onExpenseAmountChanged("250+60")
+        vm.evaluateExpenseAmountExpression()
+        assertEquals("310", vm.uiState.value.expenseAmountInput)
+
+        // Submitting directly from raw expression auto-evaluates cleanly without pressing '='
+        vm.onExpenseAmountChanged("100+18%")
+        vm.onExpenseTagChanged("dining")
+        vm.onExpenseNoteChanged("lunch with team")
+        vm.submitExpense()
+        advanceUntilIdle()
+
+        val expense = vm.uiState.value.transactions.first()
+        assertEquals(BigDecimal("118.00"), expense.amount)
+        assertEquals("dining", expense.tagOrSource)
+        assertEquals("lunch with team", expense.note)
+        assertEquals("", vm.uiState.value.expenseNoteInput)
+
+        // Add income with inline math expression and note
+        vm.onIncomeAmountChanged("200*3")
+        vm.onIncomeSourceChanged("freelance")
+        vm.onIncomeNoteChanged("March milestone")
+        vm.submitIncome(1L)
+        advanceUntilIdle()
+
+        val income = vm.uiState.value.transactions.first { it.type == TransactionType.INCOME }
+        assertEquals(BigDecimal("600.00"), income.amount)
+        assertEquals("March milestone", income.note)
+        assertEquals("", vm.uiState.value.incomeNoteInput)
+    }
+
+    @Test
+    fun `database backup import only runs when db is empty`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        assertTrue(vm.uiState.value.isDatabaseEmpty)
+
+        // Importing on empty database succeeds and loads restored data
+        repo.stagedBackupTransactions.add(
+            Transaction(
+                id = 101L,
+                type = TransactionType.EXPENSE,
+                amount = BigDecimal("275.00"),
+                tagOrSource = "groceries",
+                note = "weekly stock",
+                accountId = 1L,
+                accountSerialNumber = 1,
+                accountName = "Main",
+                accountShortName = "MN",
+                createdAt = Instant.now()
+            )
+        )
+        var pickerOpened = false
+        vm.requestBackupImport { pickerOpened = true }
+        advanceUntilIdle()
+        assertTrue(pickerOpened)
+
+        vm.importBackupFromFile("/tmp/fake-backup.db")
+        advanceUntilIdle()
+
+        assertFalse(vm.uiState.value.isDatabaseEmpty)
+        assertEquals(1, vm.uiState.value.transactions.size)
+        assertEquals("groceries", vm.uiState.value.transactions.first().tagOrSource)
+
+        // Once database has data, import request is blocked cleanly
+        var pickerOpenedWhenNonEmpty = false
+        vm.requestBackupImport { pickerOpenedWhenNonEmpty = true }
+        advanceUntilIdle()
+        assertFalse(pickerOpenedWhenNonEmpty)
+
+        vm.importBackupFromFile("/tmp/fake-backup.db")
+        advanceUntilIdle()
+        assertEquals(1, vm.uiState.value.transactions.size)
+    }
+
+    @Test
+    fun `auto lock timer runs only when minimized or screen locked, not while app is open`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.setSecurityPin("4321")
+        vm.unlockWithPin("4321", nowMs = 1_000L)
+        assertFalse(vm.uiState.value.isAppLocked)
+
+        // Flexible custom duration formatting
+        assertEquals("45 seconds", AutoLockOptions.formatDuration(45_000L))
+        assertEquals("3 minutes", AutoLockOptions.formatDuration(180_000L))
+
+        // While app stays open (even after 10 minutes), timer does NOT run or lock
+        vm.setAutoLockTimeoutMs(60_000L)
+        vm.recordUserActivity(nowMs = 10_000L)
+        vm.checkInactivityAndLock(nowMs = 10_000L + 600_000L)
+        assertFalse(vm.uiState.value.isAppLocked)
+
+        // Once minimized/screen-locked via onAppBackgrounded, 59s keeps unlocked; >= 60s locks
+        vm.onAppBackgrounded(nowMs = 20_000L)
+        vm.checkInactivityAndLock(nowMs = 79_000L)
+        assertFalse(vm.uiState.value.isAppLocked)
+
+        vm.onAppBackgrounded(nowMs = 80_000L)
+        vm.checkInactivityAndLock(nowMs = 140_000L)
+        assertTrue(vm.uiState.value.isAppLocked)
+
+        // Custom 3-minute timeout
+        vm.unlockWithPin("4321", nowMs = 200_000L)
+        vm.setAutoLockTimeoutMs(180_000L)
+        vm.onAppBackgrounded(nowMs = 200_000L)
+        vm.checkInactivityAndLock(nowMs = 379_000L)
+        assertFalse(vm.uiState.value.isAppLocked)
+        vm.onAppBackgrounded(nowMs = 380_000L)
+        vm.checkInactivityAndLock(nowMs = 560_000L)
+        assertTrue(vm.uiState.value.isAppLocked)
+
+        // Immediate timeout (0ms): foreground stays unlocked, backgrounding locks right away
+        vm.unlockWithPin("4321", nowMs = 600_000L)
+        vm.setAutoLockTimeoutMs(0L)
+        vm.checkInactivityAndLock(nowMs = 900_000L)
+        assertFalse(vm.uiState.value.isAppLocked)
+        vm.onAppBackgrounded(nowMs = 910_000L)
+        assertTrue(vm.uiState.value.isAppLocked)
+    }
+
+    @Test
+    fun `monthly backup reminder flags non-empty db after 30 days and clears after export`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val thirtyOneDaysAgo = System.currentTimeMillis() - (31L * 24L * 60L * 60L * 1000L)
+        store.setLastBackupExportTimestampMs(thirtyOneDaysAgo)
+
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        // Empty DB should not nag even if old timestamp is stored
+        assertFalse(vm.uiState.value.isBackupOverdue)
+
+        // Once DB has data and last export is > 30 days old, reminder activates
+        repo.addExpense(amount = BigDecimal("100.00"), tag = "food")
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.isBackupOverdue)
+
+        // Exporting backup clears the 30-day reminder immediately
+        vm.markBackupExported()
+        assertFalse(vm.uiState.value.isBackupOverdue)
+    }
+
+    @Test
+    fun `reorderAccounts persists dragged wallet sequence`() = runTest {
+        val repo = FakeExpenseRepository()
+        val store = FakeConfigStore()
+        val vm = MainViewModel(repo, store, autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        vm.addAccount("Savings", "SV")
+        vm.addAccount("Travel", "TR")
+        advanceUntilIdle()
+
+        val initial = vm.uiState.value.activeRegularAccounts
+        assertEquals(listOf("Main", "Savings", "Travel"), initial.map { it.name })
+
+        vm.reorderAccounts(listOf(initial[2].id, initial[0].id, initial[1].id))
+        advanceUntilIdle()
+
+        val updated = vm.uiState.value.activeRegularAccounts
+        assertEquals(listOf("Travel", "Main", "Savings"), updated.map { it.name })
+        assertEquals(listOf(1, 2, 3), updated.map { it.serialNumber })
+    }
+
+    @Test
+    fun `account details popup loads 50 entries initially and 10 per next cursor`() = runTest {
+        val repo = FakeExpenseRepository()
+        val mainWallet = repo.getAccounts().getOrThrow().first { !it.isDebt }
+        val baseTime = Instant.parse("2026-06-01T10:00:00Z")
+        repeat(65) { idx ->
+            repo.addExpense(
+                amount = BigDecimal("10.00"),
+                tag = "item-$idx",
+                note = "note $idx",
+                accountId = mainWallet.id,
+                createdAt = baseTime.plusSeconds(idx.toLong())
+            )
+        }
+
+        val vm = MainViewModel(repo, FakeConfigStore(), autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        vm.loadAccountDetails(mainWallet)
+        advanceUntilIdle()
+        assertEquals(50, vm.uiState.value.accountDetailsTransactions.size)
+        assertEquals(65, vm.uiState.value.accountDetailsTotalCount)
+        assertTrue(vm.uiState.value.hasMoreAccountDetails)
+
+        vm.loadMoreAccountDetails()
+        advanceUntilIdle()
+        assertEquals(60, vm.uiState.value.accountDetailsTransactions.size)
+        assertTrue(vm.uiState.value.hasMoreAccountDetails)
+
+        vm.loadMoreAccountDetails()
+        advanceUntilIdle()
+        assertEquals(65, vm.uiState.value.accountDetailsTransactions.size)
+        assertFalse(vm.uiState.value.hasMoreAccountDetails)
+    }
+
+    @Test
+    fun `requestDeleteAccount reports transaction count and allows deleting zero-transaction account`() = runTest {
+        val repo = FakeExpenseRepository()
+        val vm = MainViewModel(repo, FakeConfigStore(), autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        vm.addAccount("Spare", "SP")
+        advanceUntilIdle()
+        val spare = vm.uiState.value.activeRegularAccounts.first { it.name == "Spare" }
+
+        // Add one expense -> pendingDeleteAccountTxCount should be 1 and deletion rejected
+        vm.selectQuickAccount(spare.id)
+        vm.onExpenseAmountChanged("25")
+        vm.onExpenseTagChanged("snack")
+        vm.submitExpense()
+        advanceUntilIdle()
+
+        vm.requestDeleteAccount(spare)
+        advanceUntilIdle()
+        assertEquals(spare.id, vm.uiState.value.pendingDeleteAccount?.id)
+        assertEquals(1, vm.uiState.value.pendingDeleteAccountTxCount)
+        vm.deleteAccount(spare.id)
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.activeRegularAccounts.any { it.id == spare.id })
+
+        // Delete the transaction -> count drops to 0 and account can be deleted
+        val tx = vm.uiState.value.transactions.first { it.accountId == spare.id }
+        vm.deleteTransaction(tx)
+        advanceUntilIdle()
+
+        vm.requestDeleteAccount(spare)
+        advanceUntilIdle()
+        assertEquals(0, vm.uiState.value.pendingDeleteAccountTxCount)
+
+        vm.deleteAccount(spare.id)
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.pendingDeleteAccount)
+        assertTrue(vm.uiState.value.activeRegularAccounts.none { it.id == spare.id })
+    }
+
+    @Test
+    fun `back from budget or debt management returns to originating tab`() = runTest {
+        val repo = FakeExpenseRepository()
+        val vm = MainViewModel(repo, FakeConfigStore(), autoLoadOnStart = false)
+        vm.refreshFromDatabase()
+        advanceUntilIdle()
+
+        // Open Budget Management from Analytics -> back returns to Analytics
+        vm.setShowDetailsView(true)
+        vm.selectDetailsTab(DetailsTab.ANALYTICS)
+        vm.openBudgetManagement()
+        assertEquals(DetailsTab.PROFILE, vm.uiState.value.selectedDetailsTab)
+        assertEquals(ProfileSubPage.BUDGETS, vm.uiState.value.profileSubPage)
+
+        vm.navigateBackFromProfileSubPage()
+        assertEquals(DetailsTab.ANALYTICS, vm.uiState.value.selectedDetailsTab)
+        assertEquals(ProfileSubPage.MENU, vm.uiState.value.profileSubPage)
+
+        // Open Debt Management from Money -> back returns to Money
+        vm.selectDetailsTab(DetailsTab.MONEY)
+        vm.openDebtManagement()
+        assertEquals(DetailsTab.PROFILE, vm.uiState.value.selectedDetailsTab)
+        assertEquals(ProfileSubPage.DEBT, vm.uiState.value.profileSubPage)
+
+        vm.navigateBackFromProfileSubPage()
+        assertEquals(DetailsTab.MONEY, vm.uiState.value.selectedDetailsTab)
+        assertEquals(ProfileSubPage.MENU, vm.uiState.value.profileSubPage)
+
+        // Open sub-page directly from Profile -> back returns to Profile menu
+        vm.selectDetailsTab(DetailsTab.PROFILE)
+        vm.openProfileSubPage(ProfileSubPage.BUDGETS)
+        vm.navigateBackFromProfileSubPage()
+        assertEquals(DetailsTab.PROFILE, vm.uiState.value.selectedDetailsTab)
+        assertEquals(ProfileSubPage.MENU, vm.uiState.value.profileSubPage)
+    }
+
     private class FakeConfigStore : LocalConfigStore {
         private var settings = UserSettings()
         private var pin: String? = null
         private var biometricEnabled = false
         private var lastActiveMs = 0L
+        private var lastBackgroundMs = 0L
+        private var autoLockTimeoutMs = 60_000L
+        private var lastBackupExportMs = 0L
 
         override fun loadCachedUserSettings() = settings
         override fun saveCachedUserSettings(settings: UserSettings) {
@@ -933,11 +1365,26 @@ class MainViewModelTest {
         override fun setLastActiveTimestampMs(timestampMs: Long) {
             lastActiveMs = timestampMs
         }
+        override fun getLastBackgroundTimestampMs() = lastBackgroundMs
+        override fun setLastBackgroundTimestampMs(timestampMs: Long) {
+            lastBackgroundMs = timestampMs
+        }
+        override fun getAutoLockTimeoutMs() = autoLockTimeoutMs
+        override fun setAutoLockTimeoutMs(timeoutMs: Long) {
+            autoLockTimeoutMs = timeoutMs
+        }
+        override fun getLastBackupExportTimestampMs() = lastBackupExportMs
+        override fun setLastBackupExportTimestampMs(timestampMs: Long) {
+            lastBackupExportMs = timestampMs
+        }
         override fun clearAllPreferences() {
             settings = UserSettings()
             pin = null
             biometricEnabled = false
             lastActiveMs = 0L
+            lastBackgroundMs = 0L
+            autoLockTimeoutMs = 60_000L
+            lastBackupExportMs = 0L
         }
     }
 
@@ -950,6 +1397,7 @@ class MainViewModelTest {
         private var nextAccountSerial = 2
         private var nextBorrowingId = 1L
         private var nextRepaymentId = 1L
+        val stagedBackupTransactions = mutableListOf<Transaction>()
         private val items = mutableListOf<Transaction>()
         private val categories = mutableListOf<Category>()
         private val budgets = mutableListOf<Budget>()
@@ -1082,7 +1530,7 @@ class MainViewModelTest {
         }
 
         override suspend fun getTransactionsPage(
-            page: Int,
+            cursor: TransactionCursor?,
             pageSize: Int,
             typeFilter: TransactionType?,
             searchQuery: String?,
@@ -1091,31 +1539,102 @@ class MainViewModelTest {
             typesFilter: Collection<TransactionType>?
         ): Result<TransactionPage> {
             val query = searchQuery?.trim()?.lowercase().orEmpty()
-            val filtered = items.filter { tx ->
-                val matchesType = when {
-                    !typesFilter.isNullOrEmpty() -> tx.type in typesFilter
-                    typeFilter != null -> tx.type == typeFilter
-                    else -> true
+            val sortedFiltered = items
+                .filter { tx ->
+                    val matchesType = when {
+                        !typesFilter.isNullOrEmpty() -> tx.type in typesFilter
+                        typeFilter != null -> tx.type == typeFilter
+                        else -> true
+                    }
+                    val matchesStart = startInclusive == null || !tx.createdAt.isBefore(startInclusive)
+                    val matchesEnd = endExclusive == null || tx.createdAt.isBefore(endExclusive)
+                    val matchesQuery = query.isEmpty() ||
+                        (tx.tagOrSource?.lowercase()?.contains(query) == true) ||
+                        (tx.note?.lowercase()?.contains(query) == true) ||
+                        tx.amount.toPlainString().contains(query)
+                    matchesType && matchesStart && matchesEnd && matchesQuery
                 }
-                val matchesStart = startInclusive == null || !tx.createdAt.isBefore(startInclusive)
-                val matchesEnd = endExclusive == null || tx.createdAt.isBefore(endExclusive)
-                val matchesQuery = query.isEmpty() ||
-                    (tx.tagOrSource?.lowercase()?.contains(query) == true) ||
-                    (tx.note?.lowercase()?.contains(query) == true) ||
-                    tx.amount.toPlainString().contains(query)
-                matchesType && matchesStart && matchesEnd && matchesQuery
+                .sortedWith(
+                    compareByDescending<Transaction> { it.createdAt.toEpochMilli() }
+                        .thenByDescending { it.id }
+                )
+
+            val afterCursor = if (cursor == null) {
+                sortedFiltered
+            } else {
+                sortedFiltered.filter { tx ->
+                    val ts = tx.createdAt.toEpochMilli()
+                    ts < cursor.createdAtEpochMs || (ts == cursor.createdAtEpochMs && tx.id < cursor.id)
+                }
             }
-            val start = (page * pageSize).coerceAtMost(filtered.size)
-            val end = (start + pageSize).coerceAtMost(filtered.size)
+            val pageItems = afterCursor.take(pageSize)
+            val hasMore = afterCursor.size > pageSize
+            val nextCursor = if (hasMore) {
+                pageItems.lastOrNull()?.let { TransactionCursor(it.createdAt.toEpochMilli(), it.id) }
+            } else {
+                null
+            }
             return Result.success(
                 TransactionPage(
-                    items = filtered.subList(start, end),
-                    page = page,
+                    items = pageItems,
+                    nextCursor = nextCursor,
                     pageSize = pageSize,
-                    hasMore = end < filtered.size,
-                    totalCount = filtered.size
+                    hasMore = hasMore,
+                    totalCount = sortedFiltered.size
                 )
             )
+        }
+
+        override suspend fun updateTransaction(
+            id: Long,
+            amount: BigDecimal,
+            accountId: Long,
+            targetAccountId: Long?,
+            tagOrSource: String?,
+            note: String?,
+            createdAt: Instant
+        ): Result<Transaction> {
+            val idx = items.indexOfFirst { it.id == id }
+            if (idx < 0) return Result.failure(IllegalArgumentException("Transaction not found"))
+            val existing = items[idx]
+            val acc = getAccounts().getOrThrow().first { it.id == accountId }
+            if (existing.type == TransactionType.EXPENSE && acc.isCreditCard && acc.creditLimit != null) {
+                val otherUsed = if (existing.accountId == acc.id) {
+                    acc.balance.subtract(existing.amount).max(BigDecimal.ZERO)
+                } else {
+                    acc.balance
+                }
+                if (otherUsed.add(amount) > acc.creditLimit!!) {
+                    return Result.failure(IllegalArgumentException("Exceeds credit limit"))
+                }
+            }
+            val cleanTag = if (existing.type == TransactionType.EXPENSE || existing.type == TransactionType.INCOME) {
+                InputValidator.normalizeCategoryName(tagOrSource).ifEmpty { null }
+            } else {
+                existing.tagOrSource
+            }
+            val targetAcc = targetAccountId?.let { tid -> accounts.firstOrNull { it.id == tid } }
+            val updated = existing.copy(
+                amount = amount.setScale(2),
+                accountId = acc.id,
+                accountSerialNumber = acc.serialNumber,
+                accountName = acc.name,
+                accountShortName = acc.shortName,
+                targetAccountId = targetAcc?.id,
+                targetAccountSerialNumber = targetAcc?.serialNumber,
+                targetAccountName = targetAcc?.name,
+                targetAccountShortName = targetAcc?.shortName,
+                tagOrSource = cleanTag,
+                note = note?.trim()?.takeIf { it.isNotEmpty() },
+                createdAt = createdAt
+            )
+            items[idx] = updated
+            if (cleanTag != null && (existing.type == TransactionType.EXPENSE || existing.type == TransactionType.INCOME)) {
+                if (categories.none { it.type == existing.type && it.name.equals(cleanTag, ignoreCase = true) }) {
+                    categories.add(Category(nextCategoryId++, cleanTag, existing.type))
+                }
+            }
+            return Result.success(updated)
         }
 
         override suspend fun getTransactionsInRange(
@@ -1411,13 +1930,48 @@ class MainViewModelTest {
         override suspend fun deleteAccount(id: Long): Result<Unit> {
             val target = accounts.firstOrNull { it.id == id } ?: return Result.success(Unit)
             if (target.isDebt) return Result.failure(IllegalArgumentException("Built-in Debt Account cannot be deleted"))
+            val txCount = items.count { it.accountId == id || it.targetAccountId == id }
+            if (txCount > 0) return Result.failure(IllegalArgumentException("Remove transactions in this wallet before deleting it"))
             accounts.removeAll { it.id == id }
             return Result.success(Unit)
         }
 
         override suspend fun getTransactionsForAccount(accountId: Long, limit: Int): Result<List<Transaction>> {
+            return getTransactionsForAccountPage(accountId, cursor = null, pageSize = limit).map { it.items }
+        }
+
+        override suspend fun getTransactionsForAccountPage(
+            accountId: Long,
+            cursor: TransactionCursor?,
+            pageSize: Int
+        ): Result<TransactionPage> {
+            val matched = items
+                .filter { it.accountId == accountId || it.targetAccountId == accountId }
+                .sortedWith(compareByDescending<Transaction> { it.createdAt.toEpochMilli() }.thenByDescending { it.id })
+            val afterCursor = if (cursor == null) {
+                matched
+            } else {
+                matched.filter { tx ->
+                    val ts = tx.createdAt.toEpochMilli()
+                    ts < cursor.createdAtEpochMs || (ts == cursor.createdAtEpochMs && tx.id < cursor.id)
+                }
+            }
+            val safeSize = pageSize.coerceIn(1, 500)
+            val pageItems = afterCursor.take(safeSize)
+            val hasMore = afterCursor.size > safeSize
+            val nextCursor = if (hasMore) {
+                pageItems.lastOrNull()?.let { TransactionCursor(it.createdAt.toEpochMilli(), it.id) }
+            } else {
+                null
+            }
             return Result.success(
-                items.filter { it.accountId == accountId || it.targetAccountId == accountId }.take(limit)
+                TransactionPage(
+                    items = pageItems,
+                    nextCursor = nextCursor,
+                    pageSize = safeSize,
+                    hasMore = hasMore,
+                    totalCount = matched.size
+                )
             )
         }
 
@@ -1636,6 +2190,29 @@ class MainViewModelTest {
         override suspend fun saveUserSettings(settings: UserSettings): Result<UserSettings> {
             this.settings = settings
             return Result.success(settings)
+        }
+
+        override suspend fun isDatabaseEmpty(): Result<Boolean> {
+            val regularCount = accounts.count { !it.isDebt }
+            val hasCreditCard = accounts.any { !it.isDebt && it.isCreditCard }
+            val empty = items.isEmpty() &&
+                categories.isEmpty() &&
+                budgets.isEmpty() &&
+                recurringRules.isEmpty() &&
+                debtBorrowings.isEmpty() &&
+                debtRepayments.isEmpty() &&
+                regularCount <= 1 &&
+                !hasCreditCard
+            return Result.success(empty)
+        }
+
+        override suspend fun importDatabaseFromFile(sourcePath: String): Result<Unit> {
+            if (!isDatabaseEmpty().getOrDefault(false)) {
+                return Result.failure(IllegalStateException("Import is only allowed when the database is empty"))
+            }
+            items.clear()
+            items.addAll(stagedBackupTransactions)
+            return Result.success(Unit)
         }
 
         override suspend fun deleteAllData(): Result<Unit> {
