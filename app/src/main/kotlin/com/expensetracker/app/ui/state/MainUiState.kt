@@ -15,6 +15,7 @@ import com.expensetracker.core.model.LocalDatabaseInfo
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
+import com.expensetracker.core.model.TransactionCursor
 import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.model.UserSettings
 import java.math.BigDecimal
@@ -64,6 +65,35 @@ enum class AnalyticsViewMode(val label: String) {
     TRANSFERS("Transfers")
 }
 
+data class AutoLockOption(val timeoutMs: Long, val label: String)
+
+object AutoLockOptions {
+    val PRESETS: List<AutoLockOption> = listOf(
+        AutoLockOption(0L, "Immediately"),
+        AutoLockOption(15_000L, "15 seconds"),
+        AutoLockOption(30_000L, "30 seconds"),
+        AutoLockOption(60_000L, "1 minute"),
+        AutoLockOption(2L * 60_000L, "2 minutes"),
+        AutoLockOption(5L * 60_000L, "5 minutes"),
+        AutoLockOption(10L * 60_000L, "10 minutes"),
+        AutoLockOption(15L * 60_000L, "15 minutes"),
+        AutoLockOption(30L * 60_000L, "30 minutes")
+    )
+
+    fun formatDuration(timeoutMs: Long): String {
+        if (timeoutMs <= 0L) return "Immediately"
+        val preset = PRESETS.firstOrNull { it.timeoutMs == timeoutMs }
+        if (preset != null) return preset.label
+        val totalSeconds = (timeoutMs / 1000L).coerceAtLeast(1L)
+        return if (totalSeconds % 60L == 0L) {
+            val mins = totalSeconds / 60L
+            if (mins == 1L) "1 minute" else "$mins minutes"
+        } else {
+            if (totalSeconds == 1L) "1 second" else "$totalSeconds seconds"
+        }
+    }
+}
+
 enum class ProfileSubPage(val title: String) {
     MENU("Profile"),
     ACCOUNTS("Manage Accounts"),
@@ -79,6 +109,7 @@ data class MainUiState(
     // Quick expense entry (View 1)
     val expenseAmountInput: String = "",
     val expenseTagInput: String = "",
+    val expenseNoteInput: String = "",
     val isSubmittingExpense: Boolean = false,
     val expenseError: String? = null,
 
@@ -97,13 +128,14 @@ data class MainUiState(
     val customEndDate: LocalDate? = null,
     val isLoadingTransactions: Boolean = false,
     val isLoadingMoreTransactions: Boolean = false,
-    val currentTransactionsPage: Int = 0,
+    val nextTransactionsCursor: TransactionCursor? = null,
     val hasMoreTransactions: Boolean = false,
     val totalTransactionCount: Int = 0,
 
     // Add income form (View 2 - Tab 2)
     val incomeAmountInput: String = "",
     val incomeSourceInput: String = "",
+    val incomeNoteInput: String = "",
     val isSubmittingIncome: Boolean = false,
     val incomeError: String? = null,
 
@@ -137,6 +169,13 @@ data class MainUiState(
     val accountDetailsTarget: Account? = null,
     val accountDetailsTransactions: List<Transaction> = emptyList(),
     val isLoadingAccountDetails: Boolean = false,
+    val accountDetailsNextCursor: TransactionCursor? = null,
+    val hasMoreAccountDetails: Boolean = false,
+    val isLoadingMoreAccountDetails: Boolean = false,
+    val accountDetailsTotalCount: Int = 0,
+    val pendingDeleteAccount: Account? = null,
+    val pendingDeleteAccountTxCount: Int? = null,
+    val isCheckingDeleteAccount: Boolean = false,
 
     // Built-in Debt Account borrowings & repayments
     val debtBorrowings: List<DebtBorrowing> = emptyList(),
@@ -152,9 +191,11 @@ data class MainUiState(
     val isBiometricEnabled: Boolean = false,
     val isAppLocked: Boolean = false,
     val lockError: String? = null,
+    val autoLockTimeoutMs: Long = 60_000L,
 
     // Profile & local DB info (View 2 - Tab 3)
     val profileSubPage: ProfileSubPage = ProfileSubPage.MENU,
+    val subPageReturnTab: DetailsTab = DetailsTab.PROFILE,
     val userSettings: UserSettings = UserSettings(),
     val nameDraft: String = "",
     val phoneDraft: String = "",
@@ -164,6 +205,10 @@ data class MainUiState(
     val profileError: String? = null,
     val databaseInfo: LocalDatabaseInfo = LocalDatabaseInfo(),
     val isExportingBackup: Boolean = false,
+    val isImportingBackup: Boolean = false,
+    val isDatabaseEmpty: Boolean = true,
+    val lastBackupExportTimestampMs: Long = 0L,
+    val isBackupOverdue: Boolean = false,
 
     // Navigation between Quick Expense (View 1) and Details (View 2, default Money)
     val showDetailsView: Boolean = false,

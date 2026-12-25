@@ -18,6 +18,7 @@ import com.expensetracker.core.model.RecurrenceInterval
 import com.expensetracker.core.model.RecurringTransaction
 import com.expensetracker.core.model.StatsPeriod
 import com.expensetracker.core.model.Transaction
+import com.expensetracker.core.model.TransactionCursor
 import com.expensetracker.core.model.TransactionType
 import com.expensetracker.core.model.UserSettings
 import com.expensetracker.core.validation.InputValidator
@@ -57,6 +58,9 @@ class MainViewModel(
     val creditCardReminders: SharedFlow<List<CreditCardReminder>> = _creditCardReminders.asSharedFlow()
 
     private var historyLoadJob: Job? = null
+    private var loadMoreJob: Job? = null
+    private var accountDetailsLoadJob: Job? = null
+    private var accountDetailsMoreJob: Job? = null
     private var analyticsLoadJob: Job? = null
 
     init {
@@ -72,7 +76,10 @@ class MainViewModel(
         if (!pinEnabled && configStore.isBiometricEnabled()) {
             configStore.setBiometricEnabled(false)
         }
+        val autoLockMs = configStore.getAutoLockTimeoutMs()
+        val lastBackupMs = configStore.getLastBackupExportTimestampMs()
         configStore.setLastActiveTimestampMs(System.currentTimeMillis())
+        configStore.setLastBackgroundTimestampMs(0L)
         return MainUiState(
             userSettings = cachedProfile,
             nameDraft = cachedProfile.userName,
@@ -82,6 +89,8 @@ class MainViewModel(
             isPinEnabled = pinEnabled,
             isBiometricEnabled = bioEnabled,
             isAppLocked = pinEnabled || bioEnabled,
+            autoLockTimeoutMs = autoLockMs,
+            lastBackupExportTimestampMs = lastBackupMs,
             showDetailsView = false
         )
     }
@@ -115,6 +124,7 @@ class MainViewModel(
         _uiState.update {
             it.copy(
                 profileSubPage = subPage,
+                subPageReturnTab = DetailsTab.PROFILE,
                 categoryError = null,
                 budgetError = null,
                 recurringError = null,
@@ -131,6 +141,8 @@ class MainViewModel(
                 refreshDebtBorrowings()
                 refreshAccounts()
             }
+            ProfileSubPage.MENU,
+            ProfileSubPage.DATABASE -> refreshDatabaseStatus()
             else -> Unit
         }
     }
@@ -141,6 +153,7 @@ class MainViewModel(
                 showDetailsView = true,
                 selectedDetailsTab = DetailsTab.PROFILE,
                 profileSubPage = ProfileSubPage.DEBT,
+                subPageReturnTab = DetailsTab.MONEY,
                 categoryError = null,
                 budgetError = null,
                 recurringError = null,
@@ -157,7 +170,8 @@ class MainViewModel(
         _uiState.update {
             it.copy(
                 selectedDetailsTab = tab,
-                profileSubPage = if (tab == DetailsTab.PROFILE) it.profileSubPage else ProfileSubPage.MENU
+                profileSubPage = if (tab == DetailsTab.PROFILE) it.profileSubPage else ProfileSubPage.MENU,
+                subPageReturnTab = DetailsTab.PROFILE
             )
         }
     }
@@ -167,6 +181,7 @@ class MainViewModel(
             it.copy(
                 selectedDetailsTab = DetailsTab.PROFILE,
                 profileSubPage = ProfileSubPage.BUDGETS,
+                subPageReturnTab = DetailsTab.ANALYTICS,
                 categoryError = null,
                 budgetError = null,
                 recurringError = null,
@@ -176,6 +191,22 @@ class MainViewModel(
         refreshBudgetsAndProgress()
     }
 
+    fun navigateBackFromProfileSubPage() {
+        val state = _uiState.value
+        val returnTab = if (state.profileSubPage != ProfileSubPage.MENU) {
+            state.subPageReturnTab
+        } else {
+            DetailsTab.PROFILE
+        }
+        _uiState.update {
+            it.copy(
+                selectedDetailsTab = returnTab,
+                profileSubPage = ProfileSubPage.MENU,
+                subPageReturnTab = DetailsTab.PROFILE
+            )
+        }
+    }
+
     // --- Quick Expense Entry (View 1) ---
 
     fun onExpenseAmountChanged(value: String) {
@@ -183,9 +214,28 @@ class MainViewModel(
         _uiState.update { it.copy(expenseAmountInput = filtered, expenseError = null) }
     }
 
+    fun evaluateExpenseAmountExpression() {
+        val raw = _uiState.value.expenseAmountInput
+        if (raw.isBlank()) return
+        when (val result = InputValidator.validateAmount(raw)) {
+            is ValidationResult.Valid -> {
+                val formatted = formatCalculatedInput(result.value)
+                _uiState.update { it.copy(expenseAmountInput = formatted, expenseError = null) }
+            }
+            is ValidationResult.Invalid -> {
+                _uiState.update { it.copy(expenseError = result.errorMessage) }
+            }
+        }
+    }
+
     fun onExpenseTagChanged(value: String) {
         val formatted = InputValidator.formatCategoryLiveInput(value)
         _uiState.update { it.copy(expenseTagInput = formatted, expenseError = null) }
+    }
+
+    fun onExpenseNoteChanged(value: String) {
+        val clipped = value.replace("\n", " ").take(255)
+        _uiState.update { it.copy(expenseNoteInput = clipped, expenseError = null) }
     }
 
     fun submitExpense() {
@@ -202,9 +252,15 @@ class MainViewModel(
             _uiState.update { it.copy(expenseError = tagResult.errorMessage) }
             return
         }
+        val noteResult = InputValidator.normalizeOptionalNote(state.expenseNoteInput)
+        if (noteResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(expenseError = noteResult.errorMessage) }
+            return
+        }
 
         val amount = (amountResult as ValidationResult.Valid).value
         val tag = (tagResult as ValidationResult.Valid).value
+        val note = (noteResult as ValidationResult.Valid).value
         val targetAccountId = state.activeAccount.id
 
         viewModelScope.launch {
@@ -212,7 +268,7 @@ class MainViewModel(
             repository.addExpense(
                 amount = amount,
                 tag = tag,
-                note = null,
+                note = note,
                 accountId = targetAccountId
             ).fold(
                 onSuccess = {
@@ -220,6 +276,7 @@ class MainViewModel(
                         it.copy(
                             expenseAmountInput = "",
                             expenseTagInput = "",
+                            expenseNoteInput = "",
                             isSubmittingExpense = false
                         )
                     }
@@ -258,8 +315,20 @@ class MainViewModel(
         _uiState.update { it.copy(incomeSourceInput = formatted, incomeError = null) }
     }
 
+    fun onIncomeNoteChanged(value: String) {
+        val clipped = value.replace("\n", " ").take(255)
+        _uiState.update { it.copy(incomeNoteInput = clipped, incomeError = null) }
+    }
+
     fun clearIncomeForm() {
-        _uiState.update { it.copy(incomeAmountInput = "", incomeSourceInput = "", incomeError = null) }
+        _uiState.update {
+            it.copy(
+                incomeAmountInput = "",
+                incomeSourceInput = "",
+                incomeNoteInput = "",
+                incomeError = null
+            )
+        }
     }
 
     fun submitIncome(accountId: Long = _uiState.value.activeAccount.id, onSuccess: (() -> Unit)? = null) {
@@ -276,16 +345,22 @@ class MainViewModel(
             _uiState.update { it.copy(incomeError = sourceResult.errorMessage) }
             return
         }
+        val noteResult = InputValidator.normalizeOptionalNote(state.incomeNoteInput)
+        if (noteResult is ValidationResult.Invalid) {
+            _uiState.update { it.copy(incomeError = noteResult.errorMessage) }
+            return
+        }
 
         val amount = (amountResult as ValidationResult.Valid).value
         val source = (sourceResult as ValidationResult.Valid).value
+        val note = (noteResult as ValidationResult.Valid).value
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmittingIncome = true, incomeError = null) }
             repository.addIncome(
                 amount = amount,
                 source = source,
-                note = null,
+                note = note,
                 accountId = accountId
             ).fold(
                 onSuccess = { created ->
@@ -293,6 +368,7 @@ class MainViewModel(
                         it.copy(
                             incomeAmountInput = "",
                             incomeSourceInput = "",
+                            incomeNoteInput = "",
                             isSubmittingIncome = false
                         )
                     }
@@ -408,6 +484,7 @@ class MainViewModel(
 
     fun loadFirstTransactionsPage() {
         historyLoadJob?.cancel()
+        loadMoreJob?.cancel()
         historyLoadJob = viewModelScope.launch {
             val state = _uiState.value
             val (startBound, endBound) = PeriodRangeCalculator.computeDateFilterBounds(
@@ -422,7 +499,7 @@ class MainViewModel(
                 )
             }
             repository.getTransactionsPage(
-                page = 0,
+                cursor = null,
                 pageSize = pageSize,
                 typeFilter = state.transactionFilter.type,
                 searchQuery = state.transactionSearchQuery,
@@ -433,7 +510,7 @@ class MainViewModel(
                 _uiState.update {
                     it.copy(
                         transactions = resultPage.items,
-                        currentTransactionsPage = resultPage.page,
+                        nextTransactionsCursor = resultPage.nextCursor,
                         hasMoreTransactions = resultPage.hasMore,
                         totalTransactionCount = resultPage.totalCount,
                         isLoadingTransactions = false
@@ -447,19 +524,19 @@ class MainViewModel(
 
     fun loadNextTransactionsPage() {
         val state = _uiState.value
+        val cursor = state.nextTransactionsCursor ?: return
         if (state.isLoadingTransactions || state.isLoadingMoreTransactions || !state.hasMoreTransactions) {
             return
         }
-        val nextPage = state.currentTransactionsPage + 1
         val (startBound, endBound) = PeriodRangeCalculator.computeDateFilterBounds(
             preset = state.dateFilterPreset,
             customStartDate = state.customStartDate,
             customEndDate = state.customEndDate
         )
-        viewModelScope.launch {
+        loadMoreJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoadingMoreTransactions = true) }
             repository.getTransactionsPage(
-                page = nextPage,
+                cursor = cursor,
                 pageSize = pageSize,
                 typeFilter = state.transactionFilter.type,
                 searchQuery = state.transactionSearchQuery,
@@ -472,7 +549,7 @@ class MainViewModel(
                     val merged = current.transactions + resultPage.items.filterNot { it.id in existingIds }
                     current.copy(
                         transactions = merged,
-                        currentTransactionsPage = resultPage.page,
+                        nextTransactionsCursor = resultPage.nextCursor,
                         hasMoreTransactions = resultPage.hasMore,
                         totalTransactionCount = resultPage.totalCount,
                         isLoadingMoreTransactions = false
@@ -481,6 +558,87 @@ class MainViewModel(
             }.onFailure {
                 _uiState.update { it.copy(isLoadingMoreTransactions = false) }
             }
+        }
+    }
+
+    fun updateTransaction(
+        transaction: Transaction,
+        rawAmount: String,
+        accountId: Long,
+        targetAccountId: Long? = transaction.targetAccountId,
+        rawTagOrSource: String,
+        rawNote: String,
+        newDate: LocalDate,
+        onError: (String) -> Unit = {},
+        onSuccess: () -> Unit = {}
+    ) {
+        val amountValidation = InputValidator.validateAmount(rawAmount)
+        if (amountValidation is ValidationResult.Invalid) {
+            onError(amountValidation.errorMessage)
+            return
+        }
+        val tagValidation = InputValidator.normalizeOptionalTag(rawTagOrSource)
+        if (tagValidation is ValidationResult.Invalid) {
+            onError(tagValidation.errorMessage)
+            return
+        }
+        val noteValidation = InputValidator.normalizeOptionalNote(rawNote)
+        if (noteValidation is ValidationResult.Invalid) {
+            onError(noteValidation.errorMessage)
+            return
+        }
+
+        val validAmount = (amountValidation as ValidationResult.Valid).value
+        val validTag = (tagValidation as ValidationResult.Valid).value
+        val validNote = (noteValidation as ValidationResult.Valid).value
+        val zone = ZoneId.systemDefault()
+        val oldZoned = transaction.createdAt.atZone(zone)
+        val newInstant = if (newDate == oldZoned.toLocalDate()) {
+            transaction.createdAt
+        } else {
+            newDate.atTime(oldZoned.toLocalTime()).atZone(zone).toInstant()
+        }
+        val dateOrFilterAffected = newDate != oldZoned.toLocalDate() ||
+            _uiState.value.transactionSearchQuery.isNotBlank() ||
+            _uiState.value.dateFilterPreset != DateFilterPreset.ALL
+
+        viewModelScope.launch {
+            repository.updateTransaction(
+                id = transaction.id,
+                amount = validAmount,
+                accountId = accountId,
+                targetAccountId = targetAccountId,
+                tagOrSource = validTag,
+                note = validNote,
+                createdAt = newInstant
+            ).fold(
+                onSuccess = { updated ->
+                    refreshAccounts()
+                    refreshCategories()
+                    if (dateOrFilterAffected) {
+                        loadFirstTransactionsPage()
+                    } else {
+                        _uiState.update { current ->
+                            current.copy(
+                                transactions = current.transactions.map { item ->
+                                    if (item.id == updated.id) updated else item
+                                }
+                            )
+                        }
+                    }
+                    loadPeriodAnalytics()
+                    if (updated.type == TransactionType.EXPENSE) {
+                        evaluateAndDispatchBudgetAlerts(affectedCategory = validTag)
+                    } else {
+                        refreshBudgetsAndProgress()
+                    }
+                    _messages.tryEmit("Transaction updated")
+                    onSuccess()
+                },
+                onFailure = { err ->
+                    onError(err.message ?: "Failed to update transaction")
+                }
+            )
         }
     }
 
@@ -884,6 +1042,74 @@ class MainViewModel(
         _uiState.update { it.copy(isExportingBackup = exporting) }
     }
 
+    fun setImportingBackup(importing: Boolean) {
+        _uiState.update { it.copy(isImportingBackup = importing) }
+    }
+
+    fun requestBackupImport(onProceed: () -> Unit) {
+        viewModelScope.launch {
+            val isEmpty = repository.isDatabaseEmpty().getOrElse { false }
+            _uiState.update { it.copy(isDatabaseEmpty = isEmpty) }
+            if (isEmpty) {
+                onProceed()
+            } else {
+                _messages.tryEmit("Import is only allowed when the database is empty. Delete all data in Security first.")
+            }
+        }
+    }
+
+    suspend fun importBackupFromFile(filePath: String) {
+        _uiState.update { it.copy(isImportingBackup = true) }
+        repository.importDatabaseFromFile(filePath).fold(
+            onSuccess = {
+                _uiState.update {
+                    it.copy(
+                        isImportingBackup = false,
+                        selectedQuickAccountId = null,
+                        nextTransactionsCursor = null,
+                        userSettings = UserSettings()
+                    )
+                }
+                refreshFromDatabase()
+                _messages.tryEmit("Backup imported successfully")
+            },
+            onFailure = { err ->
+                _uiState.update { it.copy(isImportingBackup = false) }
+                _messages.tryEmit(err.message ?: "Failed to import backup")
+            }
+        )
+    }
+
+    fun markBackupExported(nowMs: Long = System.currentTimeMillis()) {
+        configStore.setLastBackupExportTimestampMs(nowMs)
+        _uiState.update { state ->
+            state.copy(
+                lastBackupExportTimestampMs = nowMs,
+                isBackupOverdue = computeBackupOverdue(state.isDatabaseEmpty, nowMs, nowMs)
+            )
+        }
+    }
+
+    private fun refreshDatabaseStatus(nowMs: Long = System.currentTimeMillis()) {
+        viewModelScope.launch {
+            val dbEmpty = repository.isDatabaseEmpty().getOrElse { false }
+            val lastBackupMs = configStore.getLastBackupExportTimestampMs()
+            _uiState.update {
+                it.copy(
+                    isDatabaseEmpty = dbEmpty,
+                    lastBackupExportTimestampMs = lastBackupMs,
+                    isBackupOverdue = computeBackupOverdue(dbEmpty, lastBackupMs, nowMs)
+                )
+            }
+        }
+    }
+
+    private fun computeBackupOverdue(dbEmpty: Boolean, lastExportMs: Long, nowMs: Long): Boolean {
+        if (dbEmpty) return false
+        if (lastExportMs <= 0L) return true
+        return (nowMs - lastExportMs) >= BACKUP_REMINDER_INTERVAL_MS
+    }
+
     fun notifyMessage(message: String) {
         _messages.tryEmit(message)
     }
@@ -909,7 +1135,7 @@ class MainViewModel(
                 onSuccess = { created ->
                     _uiState.update { it.copy(accountError = null) }
                     refreshAccounts()
-                    _messages.tryEmit("Wallet #${created.serialNumber} ${created.name} added")
+                    _messages.tryEmit("Wallet ${created.serialNumber}. ${created.name} added")
                 },
                 onFailure = { err ->
                     _uiState.update {
@@ -1000,7 +1226,7 @@ class MainViewModel(
                 onSuccess = { created ->
                     _uiState.update { it.copy(accountError = null) }
                     refreshAccounts()
-                    _messages.tryEmit("Credit card #${created.serialNumber} ${created.name} added")
+                    _messages.tryEmit("Credit card ${created.serialNumber}. ${created.name} added")
                 },
                 onFailure = { err ->
                     _uiState.update {
@@ -1167,9 +1393,30 @@ class MainViewModel(
         reordered[idx] = reordered[targetIdx]
         reordered[targetIdx] = temp
         val orderedIds = reordered.map { it.id }
+        reorderAccounts(orderedIds)
+    }
+
+    fun reorderAccounts(orderedActiveIds: List<Long>) {
+        val current = _uiState.value.accounts
+        val activeById = current.filter { it.isActive }.associateBy { it.id }
+        val reorderedActive = orderedActiveIds.mapNotNull { activeById[it] } +
+            current.filter { it.isActive && it.id !in orderedActiveIds }
+        val inactiveAccounts = current.filter { !it.isActive }
+        val combinedOrderIds = (reorderedActive + inactiveAccounts).map { it.id }
+
+        // Optimistically update local serial ordering to avoid visual jump when drag ends
+        _uiState.update { state ->
+            state.copy(
+                accounts = reorderedActive.mapIndexed { idx, acc -> acc.copy(serialNumber = idx + 1) } +
+                    inactiveAccounts.mapIndexed { idx, acc ->
+                        acc.copy(serialNumber = reorderedActive.size + idx + 1)
+                    },
+                accountError = null
+            )
+        }
 
         viewModelScope.launch {
-            repository.reorderAccounts(orderedIds).fold(
+            repository.reorderAccounts(combinedOrderIds).fold(
                 onSuccess = {
                     _uiState.update { it.copy(accountError = null) }
                     refreshAccounts()
@@ -1177,6 +1424,7 @@ class MainViewModel(
                     refreshRecurringTransactions()
                 },
                 onFailure = { err ->
+                    refreshAccounts()
                     _uiState.update {
                         it.copy(accountError = err.message ?: "Failed to reorder wallets")
                     }
@@ -1185,18 +1433,80 @@ class MainViewModel(
         }
     }
 
+    fun requestDeleteAccount(account: Account) {
+        _uiState.update {
+            it.copy(
+                pendingDeleteAccount = account,
+                pendingDeleteAccountTxCount = null,
+                isCheckingDeleteAccount = true,
+                accountError = null
+            )
+        }
+        viewModelScope.launch {
+            repository.getTransactionsForAccountPage(
+                accountId = account.id,
+                cursor = null,
+                pageSize = 1
+            ).fold(
+                onSuccess = { page ->
+                    _uiState.update { current ->
+                        if (current.pendingDeleteAccount?.id == account.id) {
+                            current.copy(
+                                pendingDeleteAccountTxCount = page.totalCount,
+                                isCheckingDeleteAccount = false
+                            )
+                        } else {
+                            current
+                        }
+                    }
+                },
+                onFailure = {
+                    _uiState.update { current ->
+                        if (current.pendingDeleteAccount?.id == account.id) {
+                            current.copy(isCheckingDeleteAccount = false)
+                        } else {
+                            current
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    fun dismissDeleteAccount() {
+        _uiState.update {
+            it.copy(
+                pendingDeleteAccount = null,
+                pendingDeleteAccountTxCount = null,
+                isCheckingDeleteAccount = false
+            )
+        }
+    }
+
     fun deleteAccount(accountId: Long) {
         viewModelScope.launch {
             repository.deleteAccount(accountId).fold(
                 onSuccess = {
-                    _uiState.update { it.copy(accountError = null) }
+                    _uiState.update {
+                        it.copy(
+                            accountError = null,
+                            pendingDeleteAccount = null,
+                            pendingDeleteAccountTxCount = null,
+                            isCheckingDeleteAccount = false
+                        )
+                    }
                     refreshAccounts()
                     refreshRecurringTransactions()
                     _messages.tryEmit("Wallet deleted")
                 },
                 onFailure = { err ->
                     _uiState.update {
-                        it.copy(accountError = err.message ?: "Could not delete wallet")
+                        it.copy(
+                            accountError = err.message ?: "Could not delete wallet",
+                            pendingDeleteAccount = null,
+                            pendingDeleteAccountTxCount = null,
+                            isCheckingDeleteAccount = false
+                        )
                     }
                 }
             )
@@ -1240,19 +1550,32 @@ class MainViewModel(
     }
 
     fun loadAccountDetails(account: Account) {
+        accountDetailsLoadJob?.cancel()
+        accountDetailsMoreJob?.cancel()
         _uiState.update {
             it.copy(
                 accountDetailsTarget = account,
                 accountDetailsTransactions = emptyList(),
-                isLoadingAccountDetails = true
+                isLoadingAccountDetails = true,
+                accountDetailsNextCursor = null,
+                hasMoreAccountDetails = false,
+                isLoadingMoreAccountDetails = false,
+                accountDetailsTotalCount = 0
             )
         }
-        viewModelScope.launch {
-            repository.getTransactionsForAccount(account.id).fold(
-                onSuccess = { txs ->
+        accountDetailsLoadJob = viewModelScope.launch {
+            repository.getTransactionsForAccountPage(
+                accountId = account.id,
+                cursor = null,
+                pageSize = ExpenseRepository.ACCOUNT_HISTORY_INITIAL_PAGE_SIZE
+            ).fold(
+                onSuccess = { page ->
                     _uiState.update {
                         it.copy(
-                            accountDetailsTransactions = txs,
+                            accountDetailsTransactions = page.items,
+                            accountDetailsNextCursor = page.nextCursor,
+                            hasMoreAccountDetails = page.hasMore,
+                            accountDetailsTotalCount = page.totalCount,
                             isLoadingAccountDetails = false
                         )
                     }
@@ -1264,12 +1587,53 @@ class MainViewModel(
         }
     }
 
+    fun loadMoreAccountDetails() {
+        val state = _uiState.value
+        val account = state.accountDetailsTarget ?: return
+        val cursor = state.accountDetailsNextCursor ?: return
+        if (state.isLoadingAccountDetails || state.isLoadingMoreAccountDetails || !state.hasMoreAccountDetails) {
+            return
+        }
+        accountDetailsMoreJob = viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreAccountDetails = true) }
+            repository.getTransactionsForAccountPage(
+                accountId = account.id,
+                cursor = cursor,
+                pageSize = ExpenseRepository.ACCOUNT_HISTORY_NEXT_PAGE_SIZE
+            ).fold(
+                onSuccess = { page ->
+                    _uiState.update { current ->
+                        if (current.accountDetailsTarget?.id != account.id) return@update current
+                        val existingIds = current.accountDetailsTransactions.asSequence().map { it.id }.toHashSet()
+                        val merged = current.accountDetailsTransactions + page.items.filter { it.id !in existingIds }
+                        current.copy(
+                            accountDetailsTransactions = merged,
+                            accountDetailsNextCursor = page.nextCursor,
+                            hasMoreAccountDetails = page.hasMore,
+                            accountDetailsTotalCount = page.totalCount,
+                            isLoadingMoreAccountDetails = false
+                        )
+                    }
+                },
+                onFailure = {
+                    _uiState.update { it.copy(isLoadingMoreAccountDetails = false) }
+                }
+            )
+        }
+    }
+
     fun clearAccountDetails() {
+        accountDetailsLoadJob?.cancel()
+        accountDetailsMoreJob?.cancel()
         _uiState.update {
             it.copy(
                 accountDetailsTarget = null,
                 accountDetailsTransactions = emptyList(),
-                isLoadingAccountDetails = false
+                isLoadingAccountDetails = false,
+                accountDetailsNextCursor = null,
+                hasMoreAccountDetails = false,
+                isLoadingMoreAccountDetails = false,
+                accountDetailsTotalCount = 0
             )
         }
     }
@@ -1480,7 +1844,14 @@ class MainViewModel(
         }
     }
 
-    // --- Security (PIN, Fingerprint, 10-min Inactivity Lock, Full App Reset) ---
+    // --- Security (PIN, Fingerprint, Configurable Auto-Lock Timeout, Full App Reset) ---
+
+    fun setAutoLockTimeoutMs(timeoutMs: Long) {
+        val safeMs = timeoutMs.coerceAtLeast(0L)
+        configStore.setAutoLockTimeoutMs(safeMs)
+        _uiState.update { it.copy(autoLockTimeoutMs = safeMs) }
+        _messages.tryEmit("Auto-lock timeout set to ${AutoLockOptions.formatDuration(safeMs)}")
+    }
 
     fun recordUserActivity(nowMs: Long = System.currentTimeMillis()) {
         if (!_uiState.value.isAppLocked) {
@@ -1488,10 +1859,30 @@ class MainViewModel(
         }
     }
 
-    fun checkInactivityAndLock(nowMs: Long = System.currentTimeMillis()) {
-        val lastActive = configStore.getLastActiveTimestampMs()
-        if (lastActive > 0L && (nowMs - lastActive) >= INACTIVITY_TIMEOUT_MS) {
+    fun onAppBackgrounded(nowMs: Long = System.currentTimeMillis()) {
+        if (_uiState.value.isAppLocked) return
+        configStore.setLastBackgroundTimestampMs(nowMs)
+        val timeoutMs = configStore.getAutoLockTimeoutMs()
+        if (timeoutMs <= 0L && (configStore.isPinSet() || configStore.isBiometricEnabled())) {
             resetToHomeOnTimeout(nowMs)
+        }
+    }
+
+    fun checkInactivityAndLock(nowMs: Long = System.currentTimeMillis()) {
+        if (_uiState.value.isAppLocked) return
+        val lastBg = configStore.getLastBackgroundTimestampMs()
+        // Timer only runs while minimized or screen-locked, never while open in the foreground
+        if (lastBg <= 0L) return
+        val hasLock = configStore.isPinSet() || configStore.isBiometricEnabled()
+        if (!hasLock) {
+            configStore.setLastBackgroundTimestampMs(0L)
+            return
+        }
+        val timeoutMs = configStore.getAutoLockTimeoutMs()
+        if (timeoutMs <= 0L || (nowMs - lastBg) >= timeoutMs) {
+            resetToHomeOnTimeout(nowMs)
+        } else {
+            configStore.setLastBackgroundTimestampMs(0L)
         }
     }
 
@@ -1502,6 +1893,7 @@ class MainViewModel(
                 showDetailsView = false,
                 selectedDetailsTab = DetailsTab.MONEY,
                 profileSubPage = ProfileSubPage.MENU,
+                subPageReturnTab = DetailsTab.PROFILE,
                 selectedQuickAccountId = null,
                 isAppLocked = shouldLock,
                 lockError = null
@@ -1509,12 +1901,14 @@ class MainViewModel(
         }
         if (!shouldLock) {
             configStore.setLastActiveTimestampMs(nowMs)
+            configStore.setLastBackgroundTimestampMs(0L)
         }
     }
 
     fun unlockWithPin(pin: String, nowMs: Long = System.currentTimeMillis()) {
         if (configStore.verifyPin(pin)) {
             configStore.setLastActiveTimestampMs(nowMs)
+            configStore.setLastBackgroundTimestampMs(0L)
             _uiState.update { it.copy(isAppLocked = false, lockError = null) }
         } else {
             _uiState.update { it.copy(lockError = "Incorrect PIN") }
@@ -1527,6 +1921,7 @@ class MainViewModel(
 
     fun unlockWithBiometric(nowMs: Long = System.currentTimeMillis()) {
         configStore.setLastActiveTimestampMs(nowMs)
+        configStore.setLastBackgroundTimestampMs(0L)
         _uiState.update { it.copy(isAppLocked = false, lockError = null) }
     }
 
@@ -1722,6 +2117,9 @@ class MainViewModel(
             val builtInDebt = allAccounts.firstOrNull { it.isDebt }
             val debtBorrowings = repository.getDebtBorrowings().getOrElse { emptyList() }
             val allCategories = repository.getCategories().getOrElse { emptyList() }
+            val dbEmpty = repository.isDatabaseEmpty().getOrElse { false }
+            val lastBackupMs = configStore.getLastBackupExportTimestampMs()
+            val nowMs = System.currentTimeMillis()
             val loadedSettings = repository.getUserSettings().getOrNull()?.let { dbSettings ->
                 val merged = if (dbSettings.userName.isBlank() &&
                     dbSettings.phoneNumber.isBlank() &&
@@ -1741,6 +2139,9 @@ class MainViewModel(
             _uiState.update {
                 it.copy(
                     databaseInfo = dbInfo,
+                    isDatabaseEmpty = dbEmpty,
+                    lastBackupExportTimestampMs = lastBackupMs,
+                    isBackupOverdue = computeBackupOverdue(dbEmpty, lastBackupMs, nowMs),
                     accounts = regularAccounts,
                     debtAccount = builtInDebt ?: it.debtAccount,
                     debtBorrowings = debtBorrowings,
@@ -1752,7 +2153,8 @@ class MainViewModel(
                     currencyDraft = loadedSettings.currencySymbol,
                     profileImageDraft = loadedSettings.profileImagePath,
                     isPinEnabled = configStore.isPinSet(),
-                    isBiometricEnabled = configStore.isPinSet() && configStore.isBiometricEnabled()
+                    isBiometricEnabled = configStore.isPinSet() && configStore.isBiometricEnabled(),
+                    autoLockTimeoutMs = configStore.getAutoLockTimeoutMs()
                 )
             }
             loadFirstTransactionsPage()
@@ -1763,8 +2165,12 @@ class MainViewModel(
 
     companion object {
         const val INACTIVITY_TIMEOUT_MS = 10L * 60L * 1000L
+        const val BACKUP_REMINDER_INTERVAL_MS = 30L * 24L * 60L * 60L * 1000L
 
         fun filterDecimalInput(raw: String): String = InputValidator.filterDecimalInput(raw)
+
+        fun formatCalculatedInput(value: java.math.BigDecimal): String =
+            com.expensetracker.core.validation.AmountExpressionEvaluator.formatPlainAmount(value)
     }
 
     class Factory(
